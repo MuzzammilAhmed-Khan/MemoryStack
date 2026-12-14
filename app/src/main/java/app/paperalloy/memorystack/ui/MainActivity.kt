@@ -1,0 +1,181 @@
+package app.paperalloy.memorystack.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import app.paperalloy.memorystack.MemoryStackApp
+import app.paperalloy.memorystack.data.Counts
+import app.paperalloy.memorystack.data.EventRow
+import app.paperalloy.memorystack.scan.Gallery
+import app.paperalloy.memorystack.work.AnalyseWorker
+import coil3.compose.AsyncImage
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val dao = (application as MemoryStackApp).db.photos()
+        setContent {
+            MaterialTheme {
+                val counts by dao.counts().collectAsState(initial = null)
+                val events by dao.events().collectAsState(initial = emptyList())
+                var open by rememberSaveable { mutableStateOf<Long?>(null) }
+                val event = events.firstOrNull { it.id == open }
+                if (event != null) {
+                    BackHandler { open = null }
+                    EventScreen(event, onBack = { open = null })
+                } else {
+                    HomeScreen(counts, events, onOpen = { open = it })
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeScreen(counts: Counts?, events: List<EventRow>, onOpen: (Long) -> Unit) {
+    val ctx = LocalContext.current
+    var allowed by remember { mutableStateOf(Gallery.hasPhotos(ctx)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        allowed = Gallery.hasPhotos(ctx)
+        if (allowed) AnalyseWorker.start(ctx)
+    }
+    Scaffold(topBar = { TopAppBar(title = { Text("MemoryStack") }) }) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!allowed) {
+                            Text("MemoryStack groups your photos into events by who is in them, what they wear, where and when. Everything stays on this phone.")
+                            Button(onClick = { ask.launch(Gallery.request) }) { Text("Allow photo access") }
+                        } else {
+                            val c = counts
+                            if (c != null) {
+                                val photos = c.total - c.skipped
+                                Text("${c.analysed - c.skipped} of $photos photos read · ${c.skipped} skipped (screenshots, saved posts, stickers)")
+                                Text("With a date: ${c.withTime} · with a place: ${c.withPlace} · with people: ${c.withFaces}")
+                                Text("${events.size} events · ${c.inEvents} photos in them")
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { AnalyseWorker.start(ctx) }) { Text("Read new photos") }
+                                OutlinedButton(onClick = { AnalyseWorker.regroupOnly(ctx) }) { Text("Regroup") }
+                            }
+                        }
+                    }
+                }
+            }
+            items(events, key = { it.id }) { e -> EventCard(e, onClick = { onOpen(e.id) }) }
+        }
+    }
+}
+
+@Composable
+private fun EventCard(e: EventRow, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = e.coverUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(title(e), style = MaterialTheme.typography.titleMedium)
+                Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
+                if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EventScreen(e: EventRow, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
+    val photos by remember(e.id) { dao.photosOf(e.id) }.collectAsState(initial = emptyList())
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(title(e)) },
+            navigationIcon = { OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) { Text("Back") } },
+        )
+    }) { pad ->
+        LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(4.dp)) {
+            items(photos, key = { it.id }) { p ->
+                AsyncImage(
+                    model = p.uri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.padding(2.dp).aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
+                )
+            }
+        }
+    }
+}
+
+private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
+
+private fun title(e: EventRow): String {
+    fun d(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+    return when (e.kind) {
+        "SHARED" -> "Shared on " + (e.start?.let { DAY.format(d(it)) } ?: "unknown day")
+        "UNDATED" -> "Undated"
+        else -> {
+            val s = e.start?.let(::d)
+            val t = e.end?.let(::d)
+            when {
+                s == null -> "Undated"
+                t == null || t == s -> DAY.format(s)
+                else -> "${DAY.format(s)} – ${DAY.format(t)}"
+            }
+        }
+    }
+}

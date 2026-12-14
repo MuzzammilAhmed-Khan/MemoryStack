@@ -1,0 +1,239 @@
+package app.paperalloy.memorystack.events
+
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** What the grouper knows about one photo. */
+class PhotoSignals(
+    val id: Long,
+    /** Folder plus file name, for keeping shared batches together. */
+    val folder: String,
+    val name: String,
+    val time: PhotoTime,
+    val lat: Double?,
+    val lon: Double?,
+    /** Colour fingerprint of the whole picture; null when it couldn't be read. */
+    val scene: FloatArray?,
+    val labels: Map<String, Float>,
+    /** One colour fingerprint per person's clothes. */
+    val outfits: List<FloatArray>,
+)
+
+enum class EventKind {
+    /** From photos with a date. */
+    DATED,
+    /** Built from a batch of shared photos (WhatsApp) received on one day. */
+    SHARED,
+    /** Photos with no date, grouped by what they show. */
+    UNDATED,
+}
+
+class Event(val kind: EventKind, val photoIds: List<Long>, val start: Long?, val end: Long?)
+
+/**
+ * Groups photos into events.
+ *
+ * 1. Photos with a date are cut into runs wherever more than a few hours pass without a photo.
+ * 2. Runs on neighbouring days join when they continue each other: a trip away from home (same
+ *    area, not home), or the same people in the same clothes.
+ * 3. Photos without a date (or only the day WhatsApp received them) join the event they look like:
+ *    same clothes on the people, same venue colours and objects. WhatsApp photos only join events
+ *    from the three weeks before they arrived.
+ * 4. What's left is grouped among itself: one WhatsApp batch, or one folder of undated photos,
+ *    split by what the photos show.
+ */
+class Grouper(private val p: Params = Params()) {
+
+    data class Params(
+        val gapMs: Long = 3 * HOUR,
+        val joinGapMs: Long = 30 * HOUR,
+        val nearKm: Double = 2.0,
+        val tripKm: Double = 200.0,
+        val homeKm: Double = 5.0,
+        val sameOutfits: Float = 0.80f,
+        val attach: Float = 0.72f,
+        val attachSceneOnly: Float = 0.84f,
+        val margin: Float = 0.03f,
+        val cluster: Float = 0.76f,
+        val clusterSceneOnly: Float = 0.86f,
+        val sharedWindowMs: Long = 21 * DAY,
+        val minEvent: Int = 3,
+    )
+
+    private class Profile(
+        val scene: FloatArray?,
+        val labels: Map<String, Float>,
+        val outfits: List<FloatArray>,
+    )
+
+    fun group(photos: List<PhotoSignals>): List<Event> {
+        val home = home(photos)
+        val dated = photos.filter { it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY }.sortedBy { it.time.millis }
+
+        // 1 + 2: runs, joined across nights when they continue each other.
+        val runs = ArrayList<MutableList<PhotoSignals>>()
+        for (ph in dated) {
+            val last = runs.lastOrNull()
+            if (last != null && ph.time.millis!! - last.last().time.millis!! <= p.gapMs) last += ph else runs += mutableListOf(ph)
+        }
+        val joined = ArrayList<MutableList<PhotoSignals>>()
+        for (run in runs) {
+            val prev = joined.lastOrNull()
+            if (prev != null && continues(prev, run, home)) prev += run else joined += run
+        }
+        val events = joined.filter { it.size >= p.minEvent }.map { it.toMutableList() }
+        val profiles = events.map { profile(it) }
+        val loose = ArrayList<PhotoSignals>()
+        joined.filter { it.size < p.minEvent }.forEach { loose += it }
+
+        // 3: undated and WhatsApp photos join the event they look like.
+        val left = ArrayList<PhotoSignals>()
+        for (ph in photos) {
+            if (ph.time.kind != TimeKind.RECEIVED && ph.time.kind != TimeKind.NONE) continue
+            val candidates = events.indices.filter { i ->
+                ph.time.kind == TimeKind.NONE || run {
+                    val end = events[i].last { it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY }.time.millis!!
+                    end <= ph.time.millis!! + DAY && end >= ph.time.millis - p.sharedWindowMs
+                }
+            }
+            // Cheap scene check first, the closer look only for the most alike events.
+            val shortlist = candidates.sortedByDescending { sceneSim(ph.scene, ph.labels, profiles[it]) }.take(SHORTLIST)
+            val scored = shortlist.map { it to score(single(ph), profiles[it]) }.sortedByDescending { it.second.first }
+            val best = scored.firstOrNull()
+            val second = scored.getOrNull(1)?.second?.first ?: 0f
+            if (best != null && best.second.first >= best.second.second && best.second.first - second >= p.margin) {
+                events[best.first] += ph
+            } else {
+                left += ph
+            }
+        }
+
+        // 4: the rest, grouped among itself.
+        val out = ArrayList<Event>()
+        for (e in events) {
+            // Only the event's own dated photos set its time; joined WhatsApp copies arrived later.
+            val times = e.filter { it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY }.mapNotNull { it.time.millis }
+            out += Event(EventKind.DATED, e.map { it.id }, times.minOrNull(), times.maxOrNull())
+        }
+        val buckets = left.groupBy { ph ->
+            if (ph.time.kind == TimeKind.RECEIVED) "${ph.folder}|${ph.time.millis}" else "${ph.folder}|undated"
+        }
+        for ((_, bucket) in buckets) {
+            val clusters = ArrayList<MutableList<PhotoSignals>>()
+            val clusterProfiles = ArrayList<Profile>()
+            for (ph in bucket.sortedBy { it.name }) {
+                val me = single(ph)
+                // Shared batches arrive in order: only the most recent clusters are worth comparing.
+                val from = maxOf(0, clusters.size - RECENT_CLUSTERS)
+                var bestAt = -1
+                var bestScore = 0f
+                for (i in from until clusters.size) {
+                    val (s, needed) = score(me, clusterProfiles[i], p.cluster, p.clusterSceneOnly)
+                    if (s >= needed && s > bestScore) { bestScore = s; bestAt = i }
+                }
+                if (bestAt >= 0) {
+                    clusters[bestAt] += ph
+                    clusterProfiles[bestAt] = profile(clusters[bestAt])
+                } else {
+                    clusters += mutableListOf(ph)
+                    clusterProfiles += me
+                }
+            }
+            for (c in clusters.filter { it.size >= p.minEvent }) {
+                val kind = if (c.first().time.kind == TimeKind.RECEIVED) EventKind.SHARED else EventKind.UNDATED
+                out += Event(kind, c.map { it.id }, c.first().time.millis, c.first().time.millis)
+            }
+        }
+        return out
+    }
+
+    /** Does [next] carry on the event in [prev]? */
+    private fun continues(prev: List<PhotoSignals>, next: List<PhotoSignals>, home: Pair<Double, Double>?): Boolean {
+        val gap = next.first().time.millis!! - prev.last().time.millis!!
+        if (gap > p.joinGapMs) return false
+        val a = centre(prev.takeLast(SAMPLE))
+        val b = centre(next.take(SAMPLE))
+        if (a != null && b != null) {
+            val d = km(a, b)
+            if (d > p.tripKm) return false
+            val awayA = home == null || km(a, home) > p.homeKm
+            val awayB = home == null || km(b, home) > p.homeKm
+            // Still away from home, in the same region: the trip goes on.
+            if (awayA && awayB) return true
+        }
+        val pa = profile(prev.takeLast(SAMPLE))
+        val pb = profile(next.take(SAMPLE))
+        val o = outfitSim(pb.outfits, pa.outfits) ?: return false
+        return o >= p.sameOutfits
+    }
+
+    private fun single(ph: PhotoSignals) = Profile(ph.scene, ph.labels, ph.outfits)
+
+    private fun profile(list: List<PhotoSignals>): Profile {
+        val scenes = list.mapNotNull { it.scene }
+        val scene = if (scenes.isEmpty()) null else FloatArray(Fingerprints.BINS) { i -> scenes.sumOf { it[i].toDouble() }.toFloat() / scenes.size }
+        val labels = HashMap<String, Float>()
+        list.forEach { ph -> ph.labels.forEach { (k, v) -> labels.merge(k, v / list.size, Float::plus) } }
+        // Spread the sample over the whole event.
+        val all = list.flatMap { it.outfits }
+        val step = maxOf(1, all.size / MAX_OUTFITS)
+        val outfits = all.filterIndexed { i, _ -> i % step == 0 }.take(MAX_OUTFITS)
+        return Profile(scene, labels, outfits)
+    }
+
+    /** (score, score needed) for a photo against an event. */
+    private fun score(me: Profile, other: Profile, withOutfits: Float = p.attach, sceneOnly: Float = p.attachSceneOnly): Pair<Float, Float> {
+        val scene = sceneSim(me.scene, me.labels, other)
+        val o = outfitSim(me.outfits, other.outfits)
+        return if (o != null) (0.6f * o + 0.4f * scene) to withOutfits else scene to sceneOnly
+    }
+
+    private fun sceneSim(scene: FloatArray?, labels: Map<String, Float>, other: Profile): Float {
+        val colours = if (scene != null && other.scene != null) Fingerprints.similarity(scene, other.scene) else 0f
+        return 0.5f * colours + 0.5f * Fingerprints.labelSimilarity(labels, other.labels)
+    }
+
+    companion object {
+        const val HOUR = 3_600_000L
+        const val DAY = 24 * HOUR
+        private const val SAMPLE = 30
+        private const val SHORTLIST = 10
+        private const val MAX_OUTFITS = 24
+        private const val RECENT_CLUSTERS = 40
+
+        /**
+         * How alike the clothes are: for each outfit in [mine], the closest in [theirs]; the mean
+         * of the three best. Null when either side shows nobody.
+         */
+        fun outfitSim(mine: List<FloatArray>, theirs: List<FloatArray>): Float? {
+            if (mine.isEmpty() || theirs.isEmpty()) return null
+            val best = mine.map { a -> theirs.maxOf { b -> Fingerprints.similarity(a, b) } }.sortedDescending().take(3)
+            return best.average().toFloat()
+        }
+
+        /** Home: the 1 km square with the most photos (needs at least 20 located photos). */
+        fun home(photos: List<PhotoSignals>): Pair<Double, Double>? {
+            val located = photos.filter { it.lat != null && it.lon != null }
+            if (located.size < 20) return null
+            val cell = located.groupBy { (it.lat!! * 100).toInt() to (it.lon!! * 100).toInt() }.maxBy { it.value.size }.value
+            return cell.map { it.lat!! }.average() to cell.map { it.lon!! }.average()
+        }
+
+        fun centre(list: List<PhotoSignals>): Pair<Double, Double>? {
+            val located = list.filter { it.lat != null && it.lon != null }
+            if (located.isEmpty()) return null
+            return located.map { it.lat!! }.average() to located.map { it.lon!! }.average()
+        }
+
+        fun km(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
+            val r = Math.toRadians(1.0)
+            val dLat = (b.first - a.first) * r
+            val dLon = (b.second - a.second) * r
+            val h = sin(dLat / 2).pow(2) + cos(a.first * r) * cos(b.first * r) * sin(dLon / 2).pow(2)
+            return 2 * 6371.0 * asin(sqrt(h))
+        }
+    }
+}
