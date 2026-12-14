@@ -8,7 +8,7 @@ import app.paperalloy.memorystack.data.PhotoDao
 object Events {
 
     suspend fun regroup(dao: PhotoDao, grouper: Grouper = Grouper()): Int {
-        val photos = dao.usable()
+        val photos = dao.usable().filterNot { isPaper(it) }
         val byId = photos.associateBy { it.id }
         val events = grouper.group(photos.map { it.signals() })
         dao.replaceEvents(
@@ -24,13 +24,32 @@ object Events {
                     size = members.size,
                     coverId = cover.id,
                     coverUri = cover.uri,
-                    labels = labels.entries.sortedByDescending { it.value }.take(3).joinToString(", ") { it.key },
+                    labels = labels.entries.filter { it.key !in DULL }.sortedByDescending { it.value }.take(3).joinToString(", ") { it.key },
                     people = members.maxOf { it.faces },
                 ) to e.photoIds
             },
         )
         return events.size
     }
+
+    /**
+     * A photo of a document, poster or menu rather than of an occasion: nobody in it, and the
+     * labeller sees paper. Left out of events.
+     */
+    fun isPaper(p: Photo): Boolean {
+        if (p.faces > 0) return false
+        val labels = Fingerprints.parseLabels(p.labels)
+        val top = labels.maxByOrNull { it.value }?.key
+        return top in PAPER || labels.filterKeys { it in PAPER }.values.sum() >= 0.7f
+    }
+
+    private val PAPER = setOf("Paper", "Poster", "Menu", "Receipt", "Handwriting", "Text", "Document", "Newspaper", "Comics", "Envelope", "Paper towel")
+
+    /** Labels that say nothing about the occasion (and "Jeans" is often an abaya). */
+    private val DULL = setOf(
+        "Jeans", "Jacket", "Pattern", "Smile", "Fun", "Selfie", "Sitting", "Leisure", "Chair", "Room", "Hand", "Product",
+        "Event", "Skin", "Hair", "Eyelash", "Cool", "Flesh", "Sleeve", "Shoe", "Bag", "Glasses", "Hat", "Standing", "Musical instrument",
+    )
 
     fun Photo.signals() = PhotoSignals(
         id = id,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -61,6 +62,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val dao = (application as MemoryStackApp).db.photos()
+        // Pick up new photos and rebuild events each time the app opens.
+        if (Gallery.hasPhotos(this)) AnalyseWorker.start(this)
         setContent {
             MaterialTheme {
                 val counts by dao.counts().collectAsState(initial = null)
@@ -149,13 +152,28 @@ private fun EventScreen(e: EventRow, onBack: () -> Unit) {
         )
     }) { pad ->
         LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(4.dp)) {
-            items(photos, key = { it.id }) { p ->
-                AsyncImage(
-                    model = p.uri,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.padding(2.dp).aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
-                )
+            // Several days: one section per day.
+            val days = photos.groupBy { p -> p.time?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() } }
+            val dated = days.keys.filterNotNull().sorted()
+            val sections = if (dated.size > 1) dated.map { it to days.getValue(it) } + listOfNotNull(days[null]?.let { null to it }) else listOf(null to photos)
+            sections.forEachIndexed { i, (day, list) ->
+                if (dated.size > 1) {
+                    item(key = "day-$i", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            if (day == null) "Shared later" else "Day ${i + 1} · ${DAY.format(day)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+                items(list, key = { it.id }) { p ->
+                    AsyncImage(
+                        model = p.uri,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.padding(2.dp).aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
+                    )
+                }
             }
         }
     }
@@ -168,6 +186,11 @@ private fun title(e: EventRow): String {
     return when (e.kind) {
         "SHARED" -> "Shared on " + (e.start?.let { DAY.format(d(it)) } ?: "unknown day")
         "UNDATED" -> "Undated"
+        "TRIP" -> {
+            val s = e.start?.let(::d)
+            val t = e.end?.let(::d)
+            if (s == null || t == null) "Trip" else "Trip · ${DAY.format(s)} – ${DAY.format(t)} · ${java.time.temporal.ChronoUnit.DAYS.between(s, t) + 1} days"
+        }
         else -> {
             val s = e.start?.let(::d)
             val t = e.end?.let(::d)

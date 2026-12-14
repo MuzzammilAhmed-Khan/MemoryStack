@@ -74,13 +74,35 @@ class EventsTest {
     }
 
     @Test fun tripStaysOneEventAwayFromHome() {
+        // Home: a few photos on many different days.
         val home = (0 until 25).map { photo(PhotoTime(at("2025-01-01T10:00:00") + it * 86_400_000L * 3, TimeKind.EXACT), emptyList(), park, "Room:0.7", lat = 17.385, lon = 78.486) }
-        val trip = (0 until 3).flatMap { d ->
-            (0 until 4).map { i -> photo(PhotoTime(at("2025-06-10T09:00:00") + d * 86_400_000L + i * 1_800_000L, TimeKind.EXACT), listOf(listOf(red, navy, white)[d]), park, "Sky:0.8", lat = 15.49 + d * 0.05, lon = 73.82) }
+        // A trip: many more photos than home, mostly at one hotel, a day with no photos in the middle,
+        // a different outfit every day, and some photos without a location.
+        val trip = listOf(0, 1, 3, 4).flatMap { d ->
+            (0 until 12).map { i ->
+                val located = i % 3 != 0
+                photo(
+                    PhotoTime(at("2025-06-10T09:00:00") + d * 86_400_000L + i * 1_800_000L, TimeKind.EXACT),
+                    listOf(listOf(red, navy, white, gold, red)[d]), park, "Sky:0.8",
+                    lat = if (located) 21.4225 + (i % 2) * 0.001 else null, lon = if (located) 39.8262 else null,
+                )
+            }
         }
-        val events = Grouper().group(home + trip)
+        // Back home the next day: not part of the trip.
+        val after = (0 until 4).map { photo(PhotoTime(at("2025-06-15T18:00:00") + it * 600_000L, TimeKind.EXACT), listOf(red), park, "Room:0.7", lat = 17.385, lon = 78.486) }
+        val events = Grouper().group(home + trip + after)
         val tripEvents = events.filter { e -> trip.any { it.id in e.photoIds } }
         assertEquals(1, tripEvents.size)
-        assertEquals(trip.size, tripEvents.single().photoIds.size)
+        assertEquals(EventKind.TRIP, tripEvents.single().kind)
+        assertEquals(trip.map { it.id }.toSet(), tripEvents.single().photoIds.toSet())
+        assertTrue(events.none { e -> e.kind == EventKind.TRIP && after.any { it.id in e.photoIds } })
+    }
+
+    @Test fun outingAcrossTownIsNotATrip() {
+        val home = (0 until 25).map { photo(PhotoTime(at("2025-01-01T10:00:00") + it * 86_400_000L * 3, TimeKind.EXACT), emptyList(), park, "Room:0.7", lat = 17.385, lon = 78.486) }
+        // Two evenings 10 km away, different clothes: two events.
+        val outings = (0 until 2).flatMap { d -> (0 until 4).map { i -> photo(PhotoTime(at("2025-07-01T19:00:00") + d * 86_400_000L + i * 600_000L, TimeKind.EXACT), listOf(listOf(red, navy)[d]), hall, "Stage:0.8", lat = 17.44, lon = 78.40) } }
+        val events = Grouper().group(home + outings)
+        assertEquals(2, events.count { e -> outings.any { it.id in e.photoIds } })
     }
 }

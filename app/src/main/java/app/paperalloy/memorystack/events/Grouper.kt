@@ -29,6 +29,8 @@ enum class EventKind {
     SHARED,
     /** Photos with no date, grouped by what they show. */
     UNDATED,
+    /** Several days away from home: one event, shown day by day. */
+    TRIP,
 }
 
 class Event(val kind: EventKind, val photoIds: List<Long>, val start: Long?, val end: Long?)
@@ -52,7 +54,10 @@ class Grouper(private val p: Params = Params()) {
         val joinGapMs: Long = 30 * HOUR,
         val nearKm: Double = 2.0,
         val tripKm: Double = 200.0,
-        val homeKm: Double = 5.0,
+        /** Farther than this from home counts as away (an outing across town is not a trip). */
+        val awayKm: Double = 30.0,
+        /** Days away may have a night (or a day) without photos in between. */
+        val tripGapMs: Long = 48 * HOUR,
         val sameOutfits: Float = 0.80f,
         val attach: Float = 0.72f,
         val attachSceneOnly: Float = 0.84f,
@@ -85,6 +90,7 @@ class Grouper(private val p: Params = Params()) {
             if (prev != null && continues(prev, run, home)) prev += run else joined += run
         }
         val events = joined.filter { it.size >= p.minEvent }.map { it.toMutableList() }
+        val trips = events.map { isTrip(it, home) }
         val profiles = events.map { profile(it) }
         val loose = ArrayList<PhotoSignals>()
         joined.filter { it.size < p.minEvent }.forEach { loose += it }
@@ -116,7 +122,7 @@ class Grouper(private val p: Params = Params()) {
         for (e in events) {
             // Only the event's own dated photos set its time; joined WhatsApp copies arrived later.
             val times = e.filter { it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY }.mapNotNull { it.time.millis }
-            out += Event(EventKind.DATED, e.map { it.id }, times.minOrNull(), times.maxOrNull())
+            out += Event(if (trips[out.size]) EventKind.TRIP else EventKind.DATED, e.map { it.id }, times.minOrNull(), times.maxOrNull())
         }
         val buckets = left.groupBy { ph ->
             if (ph.time.kind == TimeKind.RECEIVED) "${ph.folder}|${ph.time.millis}" else "${ph.folder}|undated"
@@ -153,21 +159,28 @@ class Grouper(private val p: Params = Params()) {
     /** Does [next] carry on the event in [prev]? */
     private fun continues(prev: List<PhotoSignals>, next: List<PhotoSignals>, home: Pair<Double, Double>?): Boolean {
         val gap = next.first().time.millis!! - prev.last().time.millis!!
-        if (gap > p.joinGapMs) return false
-        val a = centre(prev.takeLast(SAMPLE))
-        val b = centre(next.take(SAMPLE))
-        if (a != null && b != null) {
-            val d = km(a, b)
-            if (d > p.tripKm) return false
-            val awayA = home == null || km(a, home) > p.homeKm
-            val awayB = home == null || km(b, home) > p.homeKm
-            // Still away from home, in the same region: the trip goes on.
-            if (awayA && awayB) return true
+        val a = centre(prev.asReversed().filter { it.lat != null }.take(SAMPLE))
+        val b = centre(next.filter { it.lat != null }.take(SAMPLE))
+        if (home != null && a != null && km(a, home) > p.awayKm && gap <= p.tripGapMs) {
+            // Away from home: the trip goes on until photos show up back home or far elsewhere.
+            if (b == null) return gap <= p.joinGapMs
+            if (km(b, home) > p.awayKm && km(a, b) <= p.tripKm) return true
         }
+        if (gap > p.joinGapMs) return false
+        if (a != null && b != null && km(a, b) > p.tripKm) return false
         val pa = profile(prev.takeLast(SAMPLE))
         val pb = profile(next.take(SAMPLE))
         val o = outfitSim(pb.outfits, pa.outfits) ?: return false
         return o >= p.sameOutfits
+    }
+
+    /** Spans more than one day, away from home. */
+    private fun isTrip(e: List<PhotoSignals>, home: Pair<Double, Double>?): Boolean {
+        if (home == null) return false
+        val c = centre(e) ?: return false
+        val times = e.mapNotNull { it.time.millis }
+        if (times.isEmpty() || times.max() - times.min() < 20 * HOUR) return false
+        return km(c, home) > p.awayKm
     }
 
     private fun single(ph: PhotoSignals) = Profile(ph.scene, ph.labels, ph.outfits)
@@ -214,11 +227,15 @@ class Grouper(private val p: Params = Params()) {
             return best.average().toFloat()
         }
 
-        /** Home: the 1 km square with the most photos (needs at least 20 located photos). */
+        /**
+         * Home: the 1 km square with photos on the most different days (needs at least 20 located
+         * photos). Counting days, not photos, so a week in a hotel with hundreds of photos isn't home.
+         */
         fun home(photos: List<PhotoSignals>): Pair<Double, Double>? {
             val located = photos.filter { it.lat != null && it.lon != null }
             if (located.size < 20) return null
-            val cell = located.groupBy { (it.lat!! * 100).toInt() to (it.lon!! * 100).toInt() }.maxBy { it.value.size }.value
+            val cell = located.groupBy { (it.lat!! * 100).toInt() to (it.lon!! * 100).toInt() }
+                .maxBy { (_, list) -> list.mapNotNull { it.time.millis?.div(DAY) }.toSet().size }.value
             return cell.map { it.lat!! }.average() to cell.map { it.lon!! }.average()
         }
 

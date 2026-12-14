@@ -43,7 +43,11 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                     }
                     dao.update(done)
                 }
-                if (System.currentTimeMillis() - started > SLICE_MS) return Result.retry()
+                if (System.currentTimeMillis() - started > SLICE_MS) {
+                    // Show the events found so far while the rest is read.
+                    Events.regroup(dao)
+                    return Result.retry()
+                }
             }
         }
         Events.regroup(dao)
