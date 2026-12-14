@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.paperalloy.memorystack.MemoryStackApp
 import app.paperalloy.memorystack.data.Counts
+import app.paperalloy.memorystack.data.PersonCard
 import app.paperalloy.memorystack.data.EventRow
 import app.paperalloy.memorystack.scan.Gallery
 import app.paperalloy.memorystack.work.AnalyseWorker
@@ -63,24 +64,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val dao = (application as MemoryStackApp).db.photos()
+        val db = (application as MemoryStackApp).db
+        val dao = db.photos()
         // Pick up new photos and rebuild events each time the app opens.
         if (Gallery.hasPhotos(this)) AnalyseWorker.start(this)
         setContent {
             MaterialTheme {
                 val counts by dao.counts().collectAsState(initial = null)
                 val events by dao.events().collectAsState(initial = emptyList())
+                val people by db.people().cards(MIN_PERSON_PHOTOS).collectAsState(initial = emptyList())
                 var open by rememberSaveable { mutableStateOf<Long?>(null) }
+                var openPerson by rememberSaveable { mutableStateOf<Long?>(null) }
+                val person = people.firstOrNull { it.id == openPerson }
                 // Kept out here so the list stays where it was after opening an event and coming back.
                 val homeList = rememberLazyListState()
                 val event = events.firstOrNull { it.id == open }
                 // Days with more than one album: those titles also show the time, so they can be told apart.
                 val busyDays = remember(events) { events.mapNotNull { oneDay(it) }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys }
-                if (event != null) {
+                if (person != null) {
+                    BackHandler { openPerson = null }
+                    PersonScreen(person, onBack = { openPerson = null })
+                } else if (event != null) {
                     BackHandler { open = null }
                     EventScreen(event, oneDay(event) in busyDays, onBack = { open = null })
                 } else {
-                    HomeScreen(counts, events, busyDays, homeList, onOpen = { open = it })
+                    HomeScreen(counts, events, people, busyDays, homeList, onOpen = { open = it }, onPerson = { openPerson = it })
                 }
             }
         }
@@ -89,7 +97,15 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(counts: Counts?, events: List<EventRow>, busyDays: Set<java.time.LocalDate>, listState: LazyListState, onOpen: (Long) -> Unit) {
+private fun HomeScreen(
+    counts: Counts?,
+    events: List<EventRow>,
+    people: List<PersonCard>,
+    busyDays: Set<java.time.LocalDate>,
+    listState: LazyListState,
+    onOpen: (Long) -> Unit,
+    onPerson: (Long) -> Unit,
+) {
     val ctx = LocalContext.current
     var allowed by remember { mutableStateOf(Gallery.hasPhotos(ctx)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -111,6 +127,7 @@ private fun HomeScreen(counts: Counts?, events: List<EventRow>, busyDays: Set<ja
                                 Text("${c.analysed - c.skipped} of $photos photos read · ${c.skipped} skipped (screenshots, saved posts, stickers)")
                                 Text("With a date: ${c.withTime} · with a place: ${c.withPlace} · with people: ${c.withFaces}")
                                 Text("${events.size} events · ${c.inEvents} photos in them")
+                                if (c.withFaces > 0) Text("Faces recognised in ${c.printed} of ${c.withFaces} photos with people · ${people.size} people")
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { AnalyseWorker.start(ctx) }) { Text("Read new photos") }
@@ -120,6 +137,7 @@ private fun HomeScreen(counts: Counts?, events: List<EventRow>, busyDays: Set<ja
                     }
                 }
             }
+            if (people.isNotEmpty()) item { PeopleRow(people, onPerson) }
             items(events, key = { it.id }) { e -> EventCard(e, oneDay(e) in busyDays, onClick = { onOpen(e.id) }) }
         }
     }
@@ -139,6 +157,7 @@ private fun EventCard(e: EventRow, withTime: Boolean, onClick: () -> Unit) {
             Column {
                 Text(title(e, withTime), style = MaterialTheme.typography.titleMedium)
                 Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
+                if (e.who.isNotEmpty()) Text(e.who, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
                 Text(place(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
             }
@@ -185,6 +204,9 @@ private fun EventScreen(e: EventRow, withTime: Boolean, onBack: () -> Unit) {
         }
     }
 }
+
+/** Someone seen in fewer photos than this is not listed under People (yet). */
+private const val MIN_PERSON_PHOTOS = 3
 
 private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
 

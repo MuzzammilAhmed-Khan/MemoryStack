@@ -2,12 +2,14 @@ package app.paperalloy.memorystack.events
 
 import app.paperalloy.memorystack.data.EventRow
 import app.paperalloy.memorystack.data.Photo
+import app.paperalloy.memorystack.data.PeopleDao
 import app.paperalloy.memorystack.data.PhotoDao
 
 /** Rebuilds all events from what has been read so far. Returns how many events there are. */
 object Events {
 
-    suspend fun regroup(dao: PhotoDao, grouper: Grouper = Grouper()): Int {
+    suspend fun regroup(dao: PhotoDao, people: PeopleDao? = null, grouper: Grouper = Grouper()): Int {
+        val names = people?.whoIsWhere().orEmpty().filter { !it.name.isNullOrBlank() }.groupBy { it.photoId }
         val photos = withoutCopies(dao.usable().filterNot { isPaper(it) })
         val byId = photos.associateBy { it.id }
         val signals = photos.map { it.signals() }
@@ -31,10 +33,18 @@ object Events {
                     people = members.maxOf { it.faces },
                     located = members.count { it.lat != null },
                     homeKm = Grouper.centre(e.photoIds.mapNotNull { bySignal[it] })?.let { c -> home?.let { Grouper.km(c, it) } },
+                    who = who(e.photoIds.flatMap { names[it].orEmpty().map { w -> w.personId to w.name!! }.distinct() }),
                 ) to e.photoIds
             },
         )
         return events.size
+    }
+
+    /** "Ammi, Abbu, Uzma +2": named people, in the most photos first. */
+    fun who(seen: List<Pair<Long, String>>): String {
+        val ranked = seen.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key.second }
+        if (ranked.isEmpty()) return ""
+        return ranked.take(4).joinToString(", ") + if (ranked.size > 4) " +${ranked.size - 4}" else ""
     }
 
     /**

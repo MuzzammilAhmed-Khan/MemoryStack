@@ -5,6 +5,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -45,7 +46,38 @@ data class Photo(
     val outfits: ByteArray? = null,
     val error: String? = null,
     val eventId: Long? = null,
+    /** 1 once its faces have face prints (or it has none worth printing). */
+    @ColumnInfo(defaultValue = "0") val printed: Int = 0,
 )
+
+/** One face in one photo, with its AuraFace print (512 floats, length 1). */
+@Entity(tableName = "faces", indices = [Index("photoId"), Index("personId")])
+data class Face(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val photoId: Long,
+    /** Box in the photo as fractions of its width and height. */
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val print: ByteArray,
+    val personId: Long? = null,
+)
+
+/** Someone who appears in several photos. Named by the user, or not yet. */
+@Entity(tableName = "people")
+data class Person(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String? = null,
+    val size: Int = 0,
+    val coverFaceId: Long = 0,
+)
+
+/** A person with the photo and box of their cover face, for the list. */
+data class PersonCard(val id: Long, val name: String?, val size: Int, val uri: String?, val left: Float?, val top: Float?, val right: Float?, val bottom: Float?)
+
+/** A face with the photo it is in, for showing it. */
+data class FaceInPhoto(val id: Long, val photoId: Long, val uri: String, val left: Float, val top: Float, val right: Float, val bottom: Float)
 
 @Entity(tableName = "events")
 data class EventRow(
@@ -63,9 +95,11 @@ data class EventRow(
     val located: Int = 0,
     /** Distance of its located photos from home, when both are known. */
     val homeKm: Double? = null,
+    /** Names of the people in it, most photos first. */
+    @ColumnInfo(defaultValue = "") val who: String = "",
 )
 
-data class Counts(val total: Int, val analysed: Int, val skipped: Int, val withTime: Int, val withPlace: Int, val withFaces: Int, val inEvents: Int)
+data class Counts(val total: Int, val analysed: Int, val skipped: Int, val withTime: Int, val withPlace: Int, val withFaces: Int, val inEvents: Int, val printed: Int)
 
 @Dao
 interface PhotoDao {
@@ -90,13 +124,16 @@ interface PhotoDao {
     @Update
     suspend fun update(photo: Photo)
 
+    @Query("UPDATE photos SET printed = 1 WHERE id = :id")
+    suspend fun setPrinted(id: Long)
+
     @Query("SELECT * FROM photos WHERE analysed = 1 AND skipped IS NULL AND error IS NULL")
     suspend fun usable(): List<Photo>
 
     @Query(
         "SELECT COUNT(*) AS total, SUM(analysed) AS analysed, SUM(skipped IS NOT NULL) AS skipped, " +
             "SUM(analysed = 1 AND skipped IS NULL AND timeKind != 'NONE') AS withTime, SUM(lat IS NOT NULL) AS withPlace, " +
-            "SUM(faces > 0) AS withFaces, SUM(eventId IS NOT NULL) AS inEvents FROM photos",
+            "SUM(faces > 0) AS withFaces, SUM(eventId IS NOT NULL) AS inEvents, SUM(printed = 1 AND faces > 0) AS printed FROM photos",
     )
     fun counts(): Flow<Counts>
 
@@ -129,9 +166,55 @@ interface PhotoDao {
     }
 }
 
-@Database(entities = [Photo::class, EventRow::class], version = 3)
+@Dao
+interface PeopleDao {
+    @Insert
+    suspend fun insertFaces(faces: List<Face>)
+
+    @Query("SELECT * FROM faces")
+    suspend fun allFaces(): List<Face>
+
+    @Query("SELECT * FROM faces WHERE personId IS NULL")
+    suspend fun unassigned(): List<Face>
+
+    @Query("UPDATE faces SET personId = :personId WHERE id IN (:ids)")
+    suspend fun assign(ids: List<Long>, personId: Long)
+
+    @Insert
+    suspend fun insertPerson(p: Person): Long
+
+    @Query("SELECT * FROM people")
+    suspend fun people(): List<Person>
+
+    @Query("UPDATE people SET size = (SELECT COUNT(DISTINCT photoId) FROM faces WHERE personId = people.id)")
+    suspend fun recount()
+
+    @Query("UPDATE people SET coverFaceId = :faceId WHERE id = :id")
+    suspend fun setCover(id: Long, faceId: Long)
+
+    @Query("UPDATE people SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String?)
+
+    @Query(
+        "SELECT p.id, p.name, p.size, ph.uri, f.left, f.top, f.right, f.bottom FROM people p " +
+            "LEFT JOIN faces f ON f.id = p.coverFaceId LEFT JOIN photos ph ON ph.id = f.photoId " +
+            "WHERE p.size >= :min ORDER BY p.name IS NULL, p.size DESC",
+    )
+    fun cards(min: Int): Flow<List<PersonCard>>
+
+    @Query("SELECT f.id, f.photoId, ph.uri, f.left, f.top, f.right, f.bottom FROM faces f JOIN photos ph ON ph.id = f.photoId WHERE f.personId = :personId ORDER BY COALESCE(ph.time, 0) DESC")
+    fun facesOf(personId: Long): Flow<List<FaceInPhoto>>
+
+    @Query("SELECT f.photoId AS photoId, p.id AS personId, p.name AS name FROM faces f JOIN people p ON p.id = f.personId")
+    suspend fun whoIsWhere(): List<WhoWhere>
+}
+
+data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
+
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 4)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
+    abstract fun people(): PeopleDao
 
     companion object {
         // Events are rebuilt from photos at any time, so their table can simply be recreated.
@@ -153,6 +236,24 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3).build()
+        private val V3_V4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE photos ADD COLUMN printed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE photos SET eventId = NULL")
+                db.execSQL("DROP TABLE events")
+                SCHEMA_V4.forEach(db::execSQL)
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4).build()
     }
 }
+
+/** Tables new in version 4, exactly as Room creates them (from schemas/4.json). */
+private val SCHEMA_V4 = listOf(
+    "CREATE TABLE IF NOT EXISTS `events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` TEXT NOT NULL, `start` INTEGER, `end` INTEGER, `size` INTEGER NOT NULL, `coverId` INTEGER NOT NULL, `coverUri` TEXT NOT NULL, `labels` TEXT NOT NULL, `people` INTEGER NOT NULL, `located` INTEGER NOT NULL, `homeKm` REAL, `who` TEXT NOT NULL DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS `faces` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `photoId` INTEGER NOT NULL, `left` REAL NOT NULL, `top` REAL NOT NULL, `right` REAL NOT NULL, `bottom` REAL NOT NULL, `print` BLOB NOT NULL, `personId` INTEGER)",
+    "CREATE INDEX IF NOT EXISTS `index_faces_photoId` ON `faces` (`photoId`)",
+    "CREATE INDEX IF NOT EXISTS `index_faces_personId` ON `faces` (`personId`)",
+    "CREATE TABLE IF NOT EXISTS `people` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT, `size` INTEGER NOT NULL, `coverFaceId` INTEGER NOT NULL)",
+)

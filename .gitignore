@@ -10,3 +10,6 @@ keystore.properties
 *.apk
 .kotlin/
 *.aab
+
+# Face model (130 MB, see tools/auraface.md)
+app/src/main/assets/auraface.onnx

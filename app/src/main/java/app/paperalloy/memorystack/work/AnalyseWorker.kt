@@ -9,6 +9,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.paperalloy.memorystack.MemoryStackApp
 import app.paperalloy.memorystack.events.Events
+import app.paperalloy.memorystack.faces.FacePrinter
+import app.paperalloy.memorystack.faces.People
 import app.paperalloy.memorystack.scan.Analyzer
 import app.paperalloy.memorystack.scan.Gallery
 import java.util.concurrent.TimeUnit
@@ -22,7 +24,9 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         if (!Gallery.hasPhotos(ctx)) return Result.failure()
-        val dao = (ctx as MemoryStackApp).db.photos()
+        val db = (ctx as MemoryStackApp).db
+        val dao = db.photos()
+        val people = db.people()
         // Every slice starts by listing the gallery (a few seconds): an interrupted job still sees new photos.
         val found = Gallery.list(ctx)
         dao.insertNew(found)
@@ -45,12 +49,37 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 }
                 if (System.currentTimeMillis() - started > SLICE_MS) {
                     // Show the events found so far while the rest is read.
-                    Events.regroup(dao)
+                    Events.regroup(dao, people)
                     return Result.retry()
                 }
             }
         }
-        Events.regroup(dao)
+        // Then face prints, for photos of people (not ID cards or screens, and one copy of each picture).
+        val toPrint = Events.withoutCopies(dao.usable().filterNot { Events.isPaper(it) }).filter { it.faces > 0 && it.printed == 0 }
+        val skipCopies = dao.usable().filter { it.printed == 0 && it.faces > 0 }.map { it.id }.toSet() - toPrint.map { it.id }.toSet()
+        skipCopies.forEach { dao.setPrinted(it) }
+        if (toPrint.isNotEmpty()) {
+            FacePrinter(ctx).use { fp ->
+                for (p in toPrint) {
+                    try {
+                        val faces = fp.prints(p)
+                        if (faces.isNotEmpty()) people.insertFaces(faces)
+                    } catch (e: Exception) {
+                        android.util.Log.w("MemoryStack", "face prints failed: ${e.javaClass.simpleName}")
+                    }
+                    dao.setPrinted(p.id)
+                    if (System.currentTimeMillis() - started > SLICE_MS) {
+                        android.util.Log.i("MemoryStack", "faces ${fp.printedFaces} in ${fp.modelMs} ms")
+                        People.update(people)
+                        Events.regroup(dao, people)
+                        return Result.retry()
+                    }
+                }
+                android.util.Log.i("MemoryStack", "faces ${fp.printedFaces} in ${fp.modelMs} ms")
+            }
+        }
+        People.update(people)
+        Events.regroup(dao, people)
         return Result.success()
     }
 
@@ -75,7 +104,9 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
 
 class RegroupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        Events.regroup((applicationContext as MemoryStackApp).db.photos())
+        val db = (applicationContext as MemoryStackApp).db
+        People.update(db.people())
+        Events.regroup(db.photos(), db.people())
         return Result.success()
     }
 }

@@ -15,8 +15,8 @@ android {
         applicationId = "app.paperalloy.memorystack"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.3"
+        versionCode = 9
+        versionName = "0.4.0"
     }
 
     // Upload key lives outside the repo in keystore.properties (storeFile, storePassword, keyAlias, keyPassword).
@@ -53,6 +53,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // The face model is mapped straight from the APK, so it must not be compressed.
+    androidResources { noCompress += "onnx" }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
@@ -88,6 +90,10 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.4.1")
 
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+
+    // Face prints: AuraFace (Apache-2.0) run by ONNX Runtime (MIT). The model file is not in git:
+    // see tools/auraface.md.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     testImplementation("junit:junit:4.13.2")
 }
