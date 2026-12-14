@@ -1,6 +1,8 @@
 package app.paperalloy.memorystack
 
+import app.paperalloy.memorystack.events.Event
 import app.paperalloy.memorystack.events.EventKind
+import app.paperalloy.memorystack.events.Events
 import app.paperalloy.memorystack.events.Fingerprints
 import app.paperalloy.memorystack.events.Grouper
 import app.paperalloy.memorystack.events.PhotoSignals
@@ -131,6 +133,36 @@ class EventsTest {
         val events = Grouper().group(sent)
         assertEquals(1, events.size)
         assertEquals(sent.size, events.single().photoIds.size)
+    }
+
+    @Test fun copiesOfAPhotoCountOnce() {
+        fun ph(id: Long, folder: String, name: String, look: Byte, time: Long? = null) = app.paperalloy.memorystack.data.Photo(
+            id = id, uri = "u$id", name = name, folder = folder, mime = "image/jpeg", modified = 0, added = id,
+            time = time, timeKind = if (time != null) "EXACT" else "RECEIVED", scene = ByteArray(52) { look },
+        )
+        val photos = listOf(
+            ph(1, "mediasorter/x/", "IMG-20241013-WA0001.jpg", 1),
+            ph(2, "pictures/whatsapp/", "IMG-20241013-WA0001.jpg", 1),
+            ph(3, "download/quick share/", "20240501_101010 (1).jpg", 2, 5_000L),
+            ph(4, "download/quick share/", "20240501_101010.jpg", 2, 5_000L),
+            ph(5, "pictures/whatsapp/", "IMG-20241013-WA0002.jpg", 1), // same look, different photo name and no exact time: kept
+        )
+        val kept = Events.withoutCopies(photos).map { it.id }.toSet()
+        assertEquals(setOf(2L, 3L, 5L), kept)
+    }
+
+    @Test fun sharedOnOneDayIsOneAlbum() {
+        val z = java.time.ZoneOffset.UTC
+        val d = at("2024-10-13T00:00:00")
+        val events = listOf(
+            Event(EventKind.SHARED, listOf(1, 2, 3), d, d),
+            Event(EventKind.SHARED, listOf(4, 5, 6), d, d),
+            Event(EventKind.SHARED, listOf(7, 8, 9), d + 86_400_000L, d + 86_400_000L),
+            Event(EventKind.DATED, listOf(10, 11, 12), d, d + 3_600_000L),
+        )
+        val out = Events.sharedByDay(events, z)
+        assertEquals(3, out.size)
+        assertEquals(listOf(1L, 2, 3, 4, 5, 6), out.single { it.kind == EventKind.SHARED && it.start == d }.photoIds)
     }
 
     @Test fun ownCameraIsNeverATransfer() {

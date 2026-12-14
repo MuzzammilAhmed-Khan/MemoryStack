@@ -8,12 +8,12 @@ import app.paperalloy.memorystack.data.PhotoDao
 object Events {
 
     suspend fun regroup(dao: PhotoDao, grouper: Grouper = Grouper()): Int {
-        val photos = dao.usable().filterNot { isPaper(it) }
+        val photos = withoutCopies(dao.usable().filterNot { isPaper(it) })
         val byId = photos.associateBy { it.id }
         val signals = photos.map { it.signals() }
         val bySignal = signals.associateBy { it.id }
         val home = Grouper.home(signals)
-        val events = grouper.group(signals)
+        val events = sharedByDay(grouper.group(signals))
         dao.replaceEvents(
             events.map { e ->
                 val members = e.photoIds.mapNotNull { byId[it] }
@@ -35,6 +35,48 @@ object Events {
             },
         )
         return events.size
+    }
+
+    /**
+     * The same picture saved twice (a WhatsApp photo copied into another folder, a folder copied
+     * into Download, a file shared again as "name (1).jpg"): identical colour fingerprint and the
+     * same name or the same moment. Only one copy goes into events, preferring the original folder.
+     */
+    fun withoutCopies(photos: List<Photo>): List<Photo> {
+        val keep = ArrayList<Photo>(photos.size)
+        val seen = HashMap<String, Photo>()
+        for (p in photos.sortedWith(compareBy<Photo>({ copyRank(it.folder) }, { it.added }, { it.id }))) {
+            val look = p.scene?.contentHashCode()
+            if (look == null) { keep += p; continue }
+            val byName = "n$look/" + baseName(p.name)
+            val byTime = p.time?.takeIf { p.timeKind == TimeKind.EXACT.name }?.let { "t$look/$it" }
+            if (seen.containsKey(byName) || (byTime != null && seen.containsKey(byTime))) continue
+            seen[byName] = p
+            if (byTime != null) seen[byTime] = p
+            keep += p
+        }
+        return keep
+    }
+
+    private fun baseName(name: String) = name.lowercase()
+        .replace(Regex("\\s*\\(\\d+\\)(?=\\.[^.]+$)"), "")
+        .replace(Regex("(-\\d+|_\\d)(?=\\.[^.]+$)"), "")
+
+    /** Folders that usually hold copies rank after the originals. */
+    private fun copyRank(folder: String) = when {
+        folder.startsWith("download/") || folder.startsWith("mediasorter/") || folder.startsWith("documents/") -> 1
+        else -> 0
+    }
+
+    /** Photos shared on one day that matched no event make one album for that day, not several with the same name. */
+    fun sharedByDay(events: List<Event>, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<Event> {
+        fun day(e: Event) = e.start?.let { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        val (shared, rest) = events.partition { it.kind == EventKind.SHARED && it.start != null }
+        val merged = shared.groupBy(::day).values.map { same ->
+            if (same.size == 1) same.single()
+            else Event(EventKind.SHARED, same.flatMap { it.photoIds }, same.minOf { it.start!! }, same.mapNotNull { it.end }.maxOrNull())
+        }
+        return rest + merged
     }
 
     /**

@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -69,12 +71,14 @@ class MainActivity : ComponentActivity() {
                 val counts by dao.counts().collectAsState(initial = null)
                 val events by dao.events().collectAsState(initial = emptyList())
                 var open by rememberSaveable { mutableStateOf<Long?>(null) }
+                // Kept out here so the list stays where it was after opening an event and coming back.
+                val homeList = rememberLazyListState()
                 val event = events.firstOrNull { it.id == open }
                 if (event != null) {
                     BackHandler { open = null }
                     EventScreen(event, onBack = { open = null })
                 } else {
-                    HomeScreen(counts, events, onOpen = { open = it })
+                    HomeScreen(counts, events, homeList, onOpen = { open = it })
                 }
             }
         }
@@ -83,7 +87,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(counts: Counts?, events: List<EventRow>, onOpen: (Long) -> Unit) {
+private fun HomeScreen(counts: Counts?, events: List<EventRow>, listState: LazyListState, onOpen: (Long) -> Unit) {
     val ctx = LocalContext.current
     var allowed by remember { mutableStateOf(Gallery.hasPhotos(ctx)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -91,7 +95,7 @@ private fun HomeScreen(counts: Counts?, events: List<EventRow>, onOpen: (Long) -
         if (allowed) AnalyseWorker.start(ctx)
     }
     Scaffold(topBar = { TopAppBar(title = { Text("MemoryStack") }) }) { pad ->
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
