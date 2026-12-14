@@ -33,16 +33,18 @@ object Events {
     }
 
     /**
-     * A photo of a document, poster or menu rather than of an occasion: nobody in it, and the
-     * labeller sees paper. Left out of events.
+     * A photo of a document, poster, menu or screen rather than of an occasion: the labeller sees
+     * paper or a screen, and at most one face (the photo on an ID, a profile picture on a phone).
+     * Left out of events.
      */
     fun isPaper(p: Photo): Boolean {
-        if (p.faces > 0) return false
+        if (p.faces > 1) return false
         val labels = Fingerprints.parseLabels(p.labels)
         val top = labels.maxByOrNull { it.value }?.key
-        return top in PAPER || labels.filterKeys { it in PAPER }.values.sum() >= 0.7f
+        return top in PAPER || top in SCREEN || labels.filterKeys { it in PAPER || it in SCREEN }.values.sum() >= 0.7f
     }
 
+    private val SCREEN = setOf("Mobile phone", "Monitor", "Television", "Screenshot", "Computer", "Laptop", "Display device")
     private val PAPER = setOf("Paper", "Poster", "Menu", "Receipt", "Handwriting", "Text", "Document", "Newspaper", "Comics", "Envelope", "Paper towel")
 
     /** Labels that say nothing about the occasion (and "Jeans" is often an abaya). */
