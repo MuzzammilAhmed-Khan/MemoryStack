@@ -211,7 +211,7 @@ interface PeopleDao {
 
 data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
 
-@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 4)
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 5)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun people(): PeopleDao
@@ -245,7 +245,17 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4).build()
+        // 0.4.0 lined faces up mirrored (left and right eye swapped), so its face prints are no good: read faces again.
+        private val V4_V5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM faces")
+                db.execSQL("DELETE FROM people")
+                db.execSQL("UPDATE photos SET printed = 0")
+                db.execSQL("UPDATE events SET who = ''")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5).build()
     }
 }
 

@@ -61,14 +61,20 @@ class FacePrinter(private val ctx: Context) : AutoCloseable {
             val found = detector.process(InputImage.fromBitmap(bmp, 0)).await()
                 .filter { it.boundingBox.width() >= MIN_FACE_PX && abs(it.headEulerAngleY) <= 40f }
                 .sortedByDescending { it.boundingBox.width() }
+                .let(::withoutOverlaps)
                 .take(MAX_FACES)
             val aligned = found.mapNotNull { f ->
-                // The template's first eye is on the left of the picture: the subject's right eye.
-                val pts = listOf(FaceLandmark.RIGHT_EYE, FaceLandmark.LEFT_EYE, FaceLandmark.NOSE_BASE, FaceLandmark.MOUTH_RIGHT, FaceLandmark.MOUTH_LEFT)
+                // ML Kit's LEFT_EYE is the one on the left of the picture (checked on a test photo),
+                // which is also the template's first eye.
+                val pts = listOf(FaceLandmark.LEFT_EYE, FaceLandmark.RIGHT_EYE, FaceLandmark.NOSE_BASE, FaceLandmark.MOUTH_LEFT, FaceLandmark.MOUTH_RIGHT)
                     .map { f.getLandmark(it)?.position ?: return@mapNotNull null }
                 f to align(bmp, pts)
             }
             if (aligned.isEmpty()) return emptyList()
+            // Testing aid: only when a "facedebug" folder was made by hand in the app's files (never by the app).
+            java.io.File(ctx.filesDir, "facedebug").takeIf { it.isDirectory }?.let { dir ->
+                aligned.forEachIndexed { i, (_, b) -> java.io.File(dir, "${photo.id}_$i.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            }
             val out = run(aligned.map { it.second })
             aligned.forEach { it.second.recycle() }
             return aligned.mapIndexed { i, (f, _) ->
@@ -85,6 +91,20 @@ class FacePrinter(private val ctx: Context) : AutoCloseable {
         } finally {
             bmp.recycle()
         }
+    }
+
+    /** The same face found twice: keep the bigger box. */
+    private fun withoutOverlaps(faces: List<com.google.mlkit.vision.face.Face>): List<com.google.mlkit.vision.face.Face> {
+        val kept = ArrayList<com.google.mlkit.vision.face.Face>()
+        for (f in faces) if (kept.none { overlap(it.boundingBox, f.boundingBox) > 0.3f }) kept += f
+        return kept
+    }
+
+    private fun overlap(a: android.graphics.Rect, b: android.graphics.Rect): Float {
+        val r = android.graphics.Rect()
+        if (!r.setIntersect(a, b)) return 0f
+        val i = r.width().toFloat() * r.height()
+        return i / (a.width().toFloat() * a.height() + b.width().toFloat() * b.height() - i)
     }
 
     private fun run(faces: List<Bitmap>): List<FloatArray> {
