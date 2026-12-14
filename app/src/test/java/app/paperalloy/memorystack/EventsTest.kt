@@ -124,6 +124,15 @@ class EventsTest {
         assertTrue(mine.none { it.id in trip.single().photoIds })
     }
 
+    @Test fun quietDayInsideATransferDoesNotSplitTheTrip() {
+        // One transfer, 18 days of photos, with a day and a bit (48 h) without any photo near the end.
+        val days = (0 until 14) + (16 until 18)
+        val sent = days.flatMap { d -> (0 until 5).map { i -> photo(PhotoTime(at("2023-10-18T19:50:00") + d * 86_400_000L + i * 600_000L, TimeKind.EXACT), listOf(listOf(red, navy, white, gold)[d % 4]), hall, "Building:0.7", folder = "download/nearby share/", arrived = at("2023-11-04T11:00:00") + d * 1000L + i) } }
+        val events = Grouper().group(sent)
+        assertEquals(1, events.size)
+        assertEquals(sent.size, events.single().photoIds.size)
+    }
+
     @Test fun ownCameraIsNeverATransfer() {
         // A busy week on the phone's own camera: separate days, even if the files were copied back at once.
         val days = (0 until 4).flatMap { d -> (0 until 5).map { i -> photo(PhotoTime(at("2024-02-01T10:00:00") + d * 86_400_000L + i * 600_000L, TimeKind.EXACT), listOf(listOf(red, navy, white, gold)[d]), park, "Sky:0.7", arrived = at("2024-03-01T10:00:00")) } }

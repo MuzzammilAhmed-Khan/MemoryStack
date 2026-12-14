@@ -72,6 +72,8 @@ class Grouper(private val p: Params = Params()) {
         val batchGapMs: Long = 30 * 60_000L,
         val minBatch: Int = 15,
         val maxBatchSpanMs: Long = 30 * DAY,
+        /** Inside one transfer a quiet day (or a little more) between photos does not end the trip. */
+        val batchDayGapMs: Long = 72 * HOUR,
     )
 
     private class Profile(
@@ -211,7 +213,7 @@ class Grouper(private val p: Params = Params()) {
         val merged = ArrayList<MutableList<PhotoSignals>>()
         for (b in found.sortedBy { it.first().time.millis }) {
             val last = merged.lastOrNull()
-            if (last != null && b.first().time.millis!! <= last.maxOf { it.time.millis!! } + p.tripGapMs) last += b else merged += b.toMutableList()
+            if (last != null && b.first().time.millis!! <= last.maxOf { it.time.millis!! } + p.batchDayGapMs) last += b else merged += b.toMutableList()
         }
         return merged.map { m -> m.distinctBy { it.id }.sortedBy { it.time.millis }.toMutableList() }
     }
@@ -222,7 +224,7 @@ class Grouper(private val p: Params = Params()) {
         val parts = ArrayList<MutableList<PhotoSignals>>()
         for (ph in byTime) {
             val last = parts.lastOrNull()
-            if (last != null && ph.time.millis!! - last.last().time.millis!! <= p.tripGapMs) last += ph else parts += mutableListOf(ph)
+            if (last != null && ph.time.millis!! - last.last().time.millis!! <= p.batchDayGapMs) last += ph else parts += mutableListOf(ph)
         }
         return parts.filter { part ->
             val span = part.last().time.millis!! - part.first().time.millis!!
