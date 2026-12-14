@@ -210,7 +210,7 @@ private fun title(e: EventRow): String {
             when {
                 s == null -> "Undated"
                 t == null || t == s -> DAY.format(s)
-                else -> "${DAY.format(s)} – ${DAY.format(t)}"
+                else -> "${DAY.format(s)} – ${DAY.format(t)} · ${java.time.temporal.ChronoUnit.DAYS.between(s, t) + 1} days"
             }
         }
     }

@@ -36,6 +36,7 @@ object Gallery {
             MediaStore.Images.Media.DATE_MODIFIED,
             MediaStore.Images.Media.WIDTH,
             MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.DATE_ADDED,
         )
         val out = ArrayList<Photo>()
         ctx.contentResolver.query(collection, cols, null, null, null)?.use { c ->
@@ -53,6 +54,7 @@ object Gallery {
                     folder = folder,
                     mime = mime,
                     modified = c.getLong(4) * 1000,
+                    added = c.getLong(7) * 1000,
                     skipped = skipReason(folder, name, mime, w, h),
                     // Skipped photos need no analysing.
                     analysed = false,

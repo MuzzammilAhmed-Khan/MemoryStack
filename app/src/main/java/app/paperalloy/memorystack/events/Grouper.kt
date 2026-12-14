@@ -20,6 +20,8 @@ class PhotoSignals(
     val labels: Map<String, Float>,
     /** One colour fingerprint per person's clothes. */
     val outfits: List<FloatArray>,
+    /** When the file arrived on the phone (0 if unknown). */
+    val arrived: Long = 0,
 )
 
 enum class EventKind {
@@ -66,6 +68,10 @@ class Grouper(private val p: Params = Params()) {
         val clusterSceneOnly: Float = 0.86f,
         val sharedWindowMs: Long = 21 * DAY,
         val minEvent: Int = 3,
+        /** Photos arriving within this of each other came in one transfer. */
+        val batchGapMs: Long = 30 * 60_000L,
+        val minBatch: Int = 15,
+        val maxBatchSpanMs: Long = 30 * DAY,
     )
 
     private class Profile(
@@ -76,7 +82,10 @@ class Grouper(private val p: Params = Params()) {
 
     fun group(photos: List<PhotoSignals>): List<Event> {
         val home = home(photos)
-        val dated = photos.filter { it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY }.sortedBy { it.time.millis }
+        // 0: several days of someone's photos sent in one go: one occasion.
+        val batches = transferBatches(photos, home)
+        val inBatch = batches.flatMap { b -> b.map { it.id } }.toHashSet()
+        val dated = photos.filter { (it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY) && it.id !in inBatch }.sortedBy { it.time.millis }
 
         // 1 + 2: runs, joined across nights when they continue each other.
         val runs = ArrayList<MutableList<PhotoSignals>>()
@@ -89,7 +98,7 @@ class Grouper(private val p: Params = Params()) {
             val prev = joined.lastOrNull()
             if (prev != null && continues(prev, run, home)) prev += run else joined += run
         }
-        val events = joined.filter { it.size >= p.minEvent }.map { it.toMutableList() }
+        val events = (batches + joined.filter { it.size >= p.minEvent }).map { it.toMutableList() }
         val trips = events.map { isTrip(it, home) }
         val profiles = events.map { profile(it) }
         val loose = ArrayList<PhotoSignals>()
@@ -174,6 +183,55 @@ class Grouper(private val p: Params = Params()) {
         return o >= p.sameOutfits
     }
 
+    /**
+     * Photos that arrived in one transfer (Nearby Share, Quick Share, a copied folder) and were
+     * taken over consecutive days: someone's trip or occasion, sent as a whole. Transfers covering
+     * the same days (several relatives sending theirs) are merged. Not for the phone's own camera,
+     * nor when most located photos are at home.
+     */
+    private fun transferBatches(photos: List<PhotoSignals>, home: Pair<Double, Double>?): List<MutableList<PhotoSignals>> {
+        val found = ArrayList<MutableList<PhotoSignals>>()
+        val candidates = photos.filter {
+            it.arrived > 0 && (it.time.kind == TimeKind.EXACT || it.time.kind == TimeKind.DAY) && !isOwnCamera(it.folder)
+        }
+        for ((_, inFolder) in candidates.groupBy { it.folder }) {
+            val byArrival = inFolder.sortedBy { it.arrived }
+            val batch = ArrayList<PhotoSignals>()
+            fun flush() {
+                if (batch.size >= p.minBatch) found += chains(batch, home)
+                batch.clear()
+            }
+            for (ph in byArrival) {
+                if (batch.isNotEmpty() && ph.arrived - batch.last().arrived > p.batchGapMs) flush()
+                batch += ph
+            }
+            flush()
+        }
+        // Merge transfers that cover the same days.
+        val merged = ArrayList<MutableList<PhotoSignals>>()
+        for (b in found.sortedBy { it.first().time.millis }) {
+            val last = merged.lastOrNull()
+            if (last != null && b.first().time.millis!! <= last.maxOf { it.time.millis!! } + p.tripGapMs) last += b else merged += b.toMutableList()
+        }
+        return merged.map { m -> m.distinctBy { it.id }.sortedBy { it.time.millis }.toMutableList() }
+    }
+
+    /** One transfer cut where two days pass without a photo; the parts spanning several days. */
+    private fun chains(batch: List<PhotoSignals>, home: Pair<Double, Double>?): List<MutableList<PhotoSignals>> {
+        val byTime = batch.sortedBy { it.time.millis }
+        val parts = ArrayList<MutableList<PhotoSignals>>()
+        for (ph in byTime) {
+            val last = parts.lastOrNull()
+            if (last != null && ph.time.millis!! - last.last().time.millis!! <= p.tripGapMs) last += ph else parts += mutableListOf(ph)
+        }
+        return parts.filter { part ->
+            val span = part.last().time.millis!! - part.first().time.millis!!
+            val located = part.filter { it.lat != null }
+            val atHome = if (home == null) 0 else located.count { km(it.lat!! to it.lon!!, home) <= p.awayKm }
+            part.size >= p.minBatch && span >= 20 * HOUR && span <= p.maxBatchSpanMs && atHome * 2 <= located.size
+        }
+    }
+
     /** Spans more than one day, away from home. */
     private fun isTrip(e: List<PhotoSignals>, home: Pair<Double, Double>?): Boolean {
         if (home == null) return false
@@ -238,6 +296,9 @@ class Grouper(private val p: Params = Params()) {
                 .maxBy { (_, list) -> list.mapNotNull { it.time.millis?.div(DAY) }.toSet().size }.value
             return cell.map { it.lat!! }.average() to cell.map { it.lon!! }.average()
         }
+
+        /** The phone's own camera: files arrive one by one as they are taken. */
+        fun isOwnCamera(folder: String): Boolean = folder.trimEnd('/').let { it == "dcim/camera" || it == "dcim" || it == "dcim/100andro" }
 
         fun centre(list: List<PhotoSignals>): Pair<Double, Double>? {
             val located = list.filter { it.lat != null && it.lon != null }

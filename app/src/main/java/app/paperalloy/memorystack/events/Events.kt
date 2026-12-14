@@ -68,5 +68,6 @@ object Events {
         scene = scene?.let { Fingerprints.fromBytes(it) },
         labels = Fingerprints.parseLabels(labels),
         outfits = Fingerprints.listFromBytes(outfits),
+        arrived = added,
     )
 }

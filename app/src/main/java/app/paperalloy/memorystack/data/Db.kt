@@ -1,6 +1,7 @@
 package app.paperalloy.memorystack.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -26,6 +27,8 @@ data class Photo(
     val folder: String,
     val mime: String,
     val modified: Long,
+    /** When the file arrived on this phone: photos sent together arrive together. */
+    @ColumnInfo(defaultValue = "0") val added: Long = 0,
     val analysed: Boolean = false,
     /** Why the photo isn't used for events (screenshot, sticker, too small...), or null. */
     val skipped: String? = null,
@@ -68,6 +71,12 @@ data class Counts(val total: Int, val analysed: Int, val skipped: Int, val withT
 interface PhotoDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertNew(photos: List<Photo>)
+
+    @Query("UPDATE photos SET added = :added WHERE id = :id AND added != :added")
+    suspend fun setAdded(id: Long, added: Long)
+
+    @Transaction
+    suspend fun setAdded(photos: List<Photo>) = photos.forEach { setAdded(it.id, it.added) }
 
     @Query("SELECT id FROM photos")
     suspend fun ids(): List<Long>
@@ -120,7 +129,7 @@ interface PhotoDao {
     }
 }
 
-@Database(entities = [Photo::class, EventRow::class], version = 2)
+@Database(entities = [Photo::class, EventRow::class], version = 3)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
 
@@ -138,6 +147,12 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2).build()
+        private val V2_V3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE photos ADD COLUMN added INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3).build()
     }
 }

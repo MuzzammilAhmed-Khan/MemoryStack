@@ -23,12 +23,12 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val ctx = applicationContext
         if (!Gallery.hasPhotos(ctx)) return Result.failure()
         val dao = (ctx as MemoryStackApp).db.photos()
-        if (runAttemptCount == 0) {
-            val found = Gallery.list(ctx)
-            dao.insertNew(found)
-            val present = found.map { it.id }.toHashSet()
-            dao.ids().filter { it !in present }.chunked(500).forEach { dao.delete(it) }
-        }
+        // Every slice starts by listing the gallery (a few seconds): an interrupted job still sees new photos.
+        val found = Gallery.list(ctx)
+        dao.insertNew(found)
+        dao.setAdded(found)
+        val present = found.map { it.id }.toHashSet()
+        dao.ids().filter { it !in present }.chunked(500).forEach { dao.delete(it) }
         val withLocation = Gallery.hasLocation(ctx)
         val started = System.currentTimeMillis()
         Analyzer(ctx).use { a ->

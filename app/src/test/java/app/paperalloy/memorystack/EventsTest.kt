@@ -47,8 +47,8 @@ class EventsTest {
     private val park = Fingerprints.of(IntArray(100) { i -> if (i % 2 == 0) 0x30A030 else 0x80C0F0 })
 
     private var nextId = 1L
-    private fun photo(time: PhotoTime, outfits: List<FloatArray>, scene: FloatArray, labels: String, folder: String = "dcim/camera/", lat: Double? = null, lon: Double? = null, name: String = "p${nextId}.jpg") =
-        PhotoSignals(nextId++, folder, name, time, lat, lon, scene, Fingerprints.parseLabels(labels), outfits)
+    private fun photo(time: PhotoTime, outfits: List<FloatArray>, scene: FloatArray, labels: String, folder: String = "dcim/camera/", lat: Double? = null, lon: Double? = null, name: String = "p${nextId}.jpg", arrived: Long = time.millis ?: 0) =
+        PhotoSignals(nextId++, folder, name, time, lat, lon, scene, Fingerprints.parseLabels(labels), outfits, arrived)
 
     @Test fun weddingDaysSplitByOutfitsAndForwardedPhotosJoin() {
         val mehndi = (0 until 6).map { photo(PhotoTime(at("2025-03-13T19:00:00") + it * 600_000L, TimeKind.EXACT), listOf(gold, gold), hall, "Stage:0.8,Crowd:0.6") }
@@ -104,5 +104,30 @@ class EventsTest {
         val outings = (0 until 2).flatMap { d -> (0 until 4).map { i -> photo(PhotoTime(at("2025-07-01T19:00:00") + d * 86_400_000L + i * 600_000L, TimeKind.EXACT), listOf(listOf(red, navy)[d]), hall, "Stage:0.8", lat = 17.44, lon = 78.40) } }
         val events = Grouper().group(home + outings)
         assertEquals(2, events.count { e -> outings.any { it.id in e.photoIds } })
+    }
+
+    @Test fun relativesTripSentInBatchesIsOneEvent() {
+        val home = (0 until 25).map { photo(PhotoTime(at("2023-06-01T10:00:00") + it * 86_400_000L * 5, TimeKind.EXACT), emptyList(), park, "Room:0.7", lat = 17.385, lon = 78.486) }
+        // Two relatives send their trip photos over Nearby Share: no location, a new outfit every day.
+        val outfitsByDay = listOf(red, navy, white, gold, red, navy, white)
+        fun sent(days: IntRange, arrivedAt: String) = days.flatMap { d ->
+            (0 until 4).map { i -> photo(PhotoTime(at("2023-10-29T10:00:00") + d * 86_400_000L + i * 3_600_000L, TimeKind.EXACT), listOf(outfitsByDay[d]), hall, "Building:0.7", folder = "download/nearby share/", arrived = at(arrivedAt) + i * 1000L + d * 10_000L) }
+        }
+        val first = sent(0..4, "2023-11-06T20:00:00")
+        val second = sent(3..6, "2023-11-08T09:00:00")
+        // Meanwhile at home: our own selfies, located at home.
+        val mine = (0 until 4).map { photo(PhotoTime(at("2023-10-31T21:00:00") + it * 300_000L, TimeKind.EXACT), listOf(gold), park, "Selfie:0.9", lat = 17.385, lon = 78.486) }
+        val events = Grouper().group(home + first + second + mine)
+        val trip = events.filter { e -> (first + second).any { it.id in e.photoIds } }
+        assertEquals(1, trip.size)
+        assertEquals((first + second).map { it.id }.toSet(), trip.single().photoIds.toSet())
+        assertTrue(mine.none { it.id in trip.single().photoIds })
+    }
+
+    @Test fun ownCameraIsNeverATransfer() {
+        // A busy week on the phone's own camera: separate days, even if the files were copied back at once.
+        val days = (0 until 4).flatMap { d -> (0 until 5).map { i -> photo(PhotoTime(at("2024-02-01T10:00:00") + d * 86_400_000L + i * 600_000L, TimeKind.EXACT), listOf(listOf(red, navy, white, gold)[d]), park, "Sky:0.7", arrived = at("2024-03-01T10:00:00")) } }
+        val events = Grouper().group(days)
+        assertEquals(4, events.size)
     }
 }
