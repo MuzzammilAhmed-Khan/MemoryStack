@@ -10,7 +10,10 @@ object Events {
     suspend fun regroup(dao: PhotoDao, grouper: Grouper = Grouper()): Int {
         val photos = dao.usable().filterNot { isPaper(it) }
         val byId = photos.associateBy { it.id }
-        val events = grouper.group(photos.map { it.signals() })
+        val signals = photos.map { it.signals() }
+        val bySignal = signals.associateBy { it.id }
+        val home = Grouper.home(signals)
+        val events = grouper.group(signals)
         dao.replaceEvents(
             events.map { e ->
                 val members = e.photoIds.mapNotNull { byId[it] }
@@ -26,6 +29,8 @@ object Events {
                     coverUri = cover.uri,
                     labels = labels.entries.filter { it.key !in DULL }.sortedByDescending { it.value }.take(3).joinToString(", ") { it.key },
                     people = members.maxOf { it.faces },
+                    located = members.count { it.lat != null },
+                    homeKm = Grouper.centre(e.photoIds.mapNotNull { bySignal[it] })?.let { c -> home?.let { Grouper.km(c, it) } },
                 ) to e.photoIds
             },
         )

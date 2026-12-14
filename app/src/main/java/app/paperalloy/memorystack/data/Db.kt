@@ -12,6 +12,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** One gallery photo and what was read from it. Nothing here leaves the phone. */
@@ -54,6 +56,10 @@ data class EventRow(
     /** The most common labels, for a title. */
     val labels: String,
     val people: Int,
+    /** How many of its photos carry a location. */
+    val located: Int = 0,
+    /** Distance of its located photos from home, when both are known. */
+    val homeKm: Double? = null,
 )
 
 data class Counts(val total: Int, val analysed: Int, val skipped: Int, val withTime: Int, val withPlace: Int, val withFaces: Int, val inEvents: Int)
@@ -114,11 +120,24 @@ interface PhotoDao {
     }
 }
 
-@Database(entities = [Photo::class, EventRow::class], version = 1)
+@Database(entities = [Photo::class, EventRow::class], version = 2)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
 
     companion object {
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").build()
+        // Events are rebuilt from photos at any time, so their table can simply be recreated.
+        private val V1_V2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE photos SET eventId = NULL")
+                db.execSQL("DROP TABLE events")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`start` INTEGER, `end` INTEGER, `size` INTEGER NOT NULL, `coverId` INTEGER NOT NULL, `coverUri` TEXT NOT NULL, " +
+                        "`labels` TEXT NOT NULL, `people` INTEGER NOT NULL, `located` INTEGER NOT NULL, `homeKm` REAL)",
+                )
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2).build()
     }
 }

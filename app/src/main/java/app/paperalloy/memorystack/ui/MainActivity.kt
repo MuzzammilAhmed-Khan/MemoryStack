@@ -134,6 +134,7 @@ private fun EventCard(e: EventRow, onClick: () -> Unit) {
                 Text(title(e), style = MaterialTheme.typography.titleMedium)
                 Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
                 if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
+                Text(place(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
             }
         }
     }
@@ -180,6 +181,18 @@ private fun EventScreen(e: EventRow, onBack: () -> Unit) {
 }
 
 private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
+
+/** Where the event was, as far as the photos tell. */
+private fun place(e: EventRow): String {
+    if (e.located == 0) return "No location in these photos"
+    val km = e.homeKm ?: return "${e.located} of ${e.size} photos located · home not known yet"
+    val where = when {
+        km < 2 -> "at home"
+        km < 30 -> "${"%.0f".format(km)} km from home"
+        else -> "%,.0f km from home".format(km)
+    }
+    return "${e.located} of ${e.size} photos located · $where"
+}
 
 private fun title(e: EventRow): String {
     fun d(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
