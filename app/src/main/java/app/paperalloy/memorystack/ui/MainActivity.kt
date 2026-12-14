@@ -74,11 +74,13 @@ class MainActivity : ComponentActivity() {
                 // Kept out here so the list stays where it was after opening an event and coming back.
                 val homeList = rememberLazyListState()
                 val event = events.firstOrNull { it.id == open }
+                // Days with more than one album: those titles also show the time, so they can be told apart.
+                val busyDays = remember(events) { events.mapNotNull { oneDay(it) }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys }
                 if (event != null) {
                     BackHandler { open = null }
-                    EventScreen(event, onBack = { open = null })
+                    EventScreen(event, oneDay(event) in busyDays, onBack = { open = null })
                 } else {
-                    HomeScreen(counts, events, homeList, onOpen = { open = it })
+                    HomeScreen(counts, events, busyDays, homeList, onOpen = { open = it })
                 }
             }
         }
@@ -87,7 +89,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(counts: Counts?, events: List<EventRow>, listState: LazyListState, onOpen: (Long) -> Unit) {
+private fun HomeScreen(counts: Counts?, events: List<EventRow>, busyDays: Set<java.time.LocalDate>, listState: LazyListState, onOpen: (Long) -> Unit) {
     val ctx = LocalContext.current
     var allowed by remember { mutableStateOf(Gallery.hasPhotos(ctx)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -118,13 +120,13 @@ private fun HomeScreen(counts: Counts?, events: List<EventRow>, listState: LazyL
                     }
                 }
             }
-            items(events, key = { it.id }) { e -> EventCard(e, onClick = { onOpen(e.id) }) }
+            items(events, key = { it.id }) { e -> EventCard(e, oneDay(e) in busyDays, onClick = { onOpen(e.id) }) }
         }
     }
 }
 
 @Composable
-private fun EventCard(e: EventRow, onClick: () -> Unit) {
+private fun EventCard(e: EventRow, withTime: Boolean, onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
@@ -135,7 +137,7 @@ private fun EventCard(e: EventRow, onClick: () -> Unit) {
             )
             Spacer(Modifier.width(12.dp))
             Column {
-                Text(title(e), style = MaterialTheme.typography.titleMedium)
+                Text(title(e, withTime), style = MaterialTheme.typography.titleMedium)
                 Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
                 if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
                 Text(place(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
@@ -146,13 +148,13 @@ private fun EventCard(e: EventRow, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EventScreen(e: EventRow, onBack: () -> Unit) {
+private fun EventScreen(e: EventRow, withTime: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
     val photos by remember(e.id) { dao.photosOf(e.id) }.collectAsState(initial = emptyList())
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(title(e)) },
+            title = { Text(title(e, withTime)) },
             navigationIcon = { OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) { Text("Back") } },
         )
     }) { pad ->
@@ -198,7 +200,21 @@ private fun place(e: EventRow): String {
     return "${e.located} of ${e.size} photos located · $where"
 }
 
-private fun title(e: EventRow): String {
+private val CLOCK = DateTimeFormatter.ofPattern("h:mm a")
+
+/** The day of a dated album that starts and ends on one day, else null. */
+private fun oneDay(e: EventRow): java.time.LocalDate? {
+    if (e.kind != "DATED") return null
+    fun d(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+    val s = e.start?.let(::d) ?: return null
+    return s.takeIf { e.end == null || d(e.end) == s }
+}
+
+private fun title(e: EventRow, withTime: Boolean = false): String {
+    if (withTime && e.start != null) {
+        val day = oneDay(e)
+        if (day != null) return DAY.format(day) + " · " + CLOCK.format(Instant.ofEpochMilli(e.start).atZone(ZoneId.systemDefault())).lowercase()
+    }
     fun d(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
     return when (e.kind) {
         "SHARED" -> "Shared on " + (e.start?.let { DAY.format(d(it)) } ?: "unknown day")
