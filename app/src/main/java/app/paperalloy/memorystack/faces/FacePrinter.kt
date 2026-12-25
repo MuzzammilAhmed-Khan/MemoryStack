@@ -13,6 +13,7 @@ import android.graphics.PointF
 import android.net.Uri
 import app.paperalloy.memorystack.data.Face
 import app.paperalloy.memorystack.data.Photo
+import app.paperalloy.memorystack.scan.Outfits
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -86,6 +87,7 @@ class FacePrinter(private val ctx: Context) : AutoCloseable {
                     right = (b.right.toFloat() / bmp.width).coerceIn(0f, 1f),
                     bottom = (b.bottom.toFloat() / bmp.height).coerceIn(0f, 1f),
                     print = Prints.toBytes(out[i]),
+                    outfit = Outfits.bytes(Outfits.of(bmp, b)),
                 )
             }
         } finally {

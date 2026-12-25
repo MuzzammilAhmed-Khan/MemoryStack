@@ -75,7 +75,9 @@ class MainActivity : ComponentActivity() {
                 val people by db.people().cards(MIN_PERSON_PHOTOS).collectAsState(initial = emptyList())
                 var open by rememberSaveable { mutableStateOf<Long?>(null) }
                 var openPerson by rememberSaveable { mutableStateOf<Long?>(null) }
-                val person = people.firstOrNull { it.id == openPerson }
+                // Everyone, not just those shown in the row: a group being sorted keeps its page while it empties.
+                val everyone by db.people().cards(0).collectAsState(initial = emptyList())
+                val person = everyone.firstOrNull { it.id == openPerson }
                 // Kept out here so the list stays where it was after opening an event and coming back.
                 val homeList = rememberLazyListState()
                 val event = events.firstOrNull { it.id == open }

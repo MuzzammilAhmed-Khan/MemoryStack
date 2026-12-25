@@ -13,6 +13,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import app.paperalloy.memorystack.faces.People
+import app.paperalloy.memorystack.faces.Split
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,14 +92,23 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
     var name by remember(person.id) { mutableStateOf(person.name.orEmpty()) }
     var picked by remember(person.id) { mutableStateOf(setOf<Long>()) }
     var moving by remember { mutableStateOf(false) }
+    var splitting by remember { mutableStateOf(false) }
+    var sortNames by remember(person.id) { mutableStateOf<List<String>?>(null) }
     val scope = rememberCoroutineScope()
+
+    sortNames?.let { names ->
+        androidx.activity.compose.BackHandler { sortNames = null }
+        SortScreen(person, names, onDone = { sortNames = null })
+        return
+    }
 
     fun moveTo(to: Long?, newName: String?) {
         val ids = picked.toList()
         moving = false
         picked = emptySet()
         scope.launch {
-            People.move(db.people(), ids, to, newName)
+            val target = People.move(db.people(), ids, to, newName)
+            People.tidy(db.people(), listOf(person.id, target))
             // Album cards list the names, so rebuild them.
             AnalyseWorker.regroupOnly(ctx)
         }
@@ -140,8 +150,16 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
                             onBack()
                         }) { Text("Save") }
                     }
+                    val mixed = Split.names(person.name).takeIf { it.size > 1 }
+                    if (mixed != null) {
+                        Button(onClick = { sortNames = mixed }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Sort these faces into ${mixed.joinToString(", ")}")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { splitting = true }, modifier = Modifier.fillMaxWidth()) { Text("More than one person here? Sort them") }
+                    }
                     Text(
-                        "More than one person here? Tap the faces of one of them, then Move to… to give them their own name.",
+                        "Or tap faces, then Move to…, to move a few by hand.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
@@ -161,6 +179,32 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (splitting) {
+        var who by remember { mutableStateOf(person.name?.let { "$it, " }.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { splitting = false },
+            title = { Text("Who is in this group?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Their names, with commas between them.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(who, { who = it }, singleLine = true, label = { Text("Names") })
+                }
+            },
+            confirmButton = {
+                val names = Split.names(who)
+                Button(enabled = names.size > 1, onClick = {
+                    splitting = false
+                    scope.launch {
+                        // The group itself becomes the "not sure" pile, named after everyone in it.
+                        db.people().rename(person.id, names.joinToString(", "))
+                        sortNames = names
+                    }
+                }) { Text("Sort") }
+            },
+            dismissButton = { TextButton(onClick = { splitting = false }) { Text("Cancel") } },
+        )
     }
 
     if (moving) {

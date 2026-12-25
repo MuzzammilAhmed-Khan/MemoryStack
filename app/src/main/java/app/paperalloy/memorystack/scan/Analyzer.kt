@@ -3,7 +3,6 @@ package app.paperalloy.memorystack.scan
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.graphics.Rect
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
@@ -45,7 +44,7 @@ class Analyzer(private val ctx: Context) : AutoCloseable {
             val found = faces.process(input).await()
                 .filter { it.boundingBox.width() >= bmp.width * 0.04f }
                 .sortedByDescending { it.boundingBox.width() }
-            val outfits = found.take(MAX_PEOPLE).mapNotNull { outfit(bmp, it.boundingBox) }
+            val outfits = found.take(MAX_PEOPLE).mapNotNull { Outfits.of(bmp, it.boundingBox) }
             val labels = labeler.process(input).await().joinToString(",") { l ->
                 l.text.replace(Regex("[,:]"), " ") + ":" + "%.2f".format(java.util.Locale.ROOT, l.confidence)
             }
@@ -66,23 +65,6 @@ class Analyzer(private val ctx: Context) : AutoCloseable {
         } finally {
             bmp.recycle()
         }
-    }
-
-    /**
-     * Clothes: the area below a face, about as wide as the shoulders and down to the chest.
-     * Skipped when most of it is outside the picture (a close-up face).
-     */
-    private fun outfit(bmp: Bitmap, face: Rect): FloatArray? {
-        val w = face.width()
-        val h = face.height()
-        val cx = face.centerX()
-        val want = Rect(cx - (w * 1.2f).toInt(), face.bottom + (h * 0.15f).toInt(), cx + (w * 1.2f).toInt(), face.bottom + (h * 2.2f).toInt())
-        val r = Rect(want)
-        if (!r.intersect(0, 0, bmp.width, bmp.height)) return null
-        if (r.width() * r.height() < want.width() * want.height() * 0.35f || r.width() < 8 || r.height() < 8) return null
-        val px = IntArray(r.width() * r.height())
-        bmp.getPixels(px, 0, r.width(), r.left, r.top, r.width(), r.height())
-        return Fingerprints.of(px)
     }
 
     private fun readExif(uri: Uri, withLocation: Boolean): ExifInterface? {

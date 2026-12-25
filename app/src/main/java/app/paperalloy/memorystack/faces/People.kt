@@ -19,6 +19,11 @@ object People {
         /** Two new groups this close are one person. */
         val merge: Float = 0.55f,
         val minPhotos: Int = 3,
+        /**
+         * A new face about as close to two people as to one (look-alikes) is not guessed: it goes
+         * to their "not sure" group if they have one, and otherwise waits.
+         */
+        val tie: Float = 0.05f,
     )
 
     class Item(val id: Long, val photoId: Long, val print: FloatArray)
@@ -37,7 +42,7 @@ object People {
     }
 
     /** Returns, for each group that should be saved, its existing person id (or null for a new person) and its new faces. */
-    fun group(known: Map<Long, List<Item>>, loose: List<Item>, p: Params = Params()): List<Pair<Long?, List<Item>>> {
+    fun group(known: Map<Long, List<Item>>, loose: List<Item>, p: Params = Params(), mixed: Set<Long> = emptySet()): List<Pair<Long?, List<Item>>> {
         val people = known.map { (id, items) -> Group(id).also { g -> items.forEach(g::add) } }
         val centres = people.map { it.centre() }.toMutableList()
         val fresh = ArrayList<Group>()
@@ -55,8 +60,21 @@ object People {
             return bi
         }
 
+        /** Index of the person to give [i] to, -1 for none, or -2 for "too close to call, leave it". */
+        fun pick(i: Item): Int {
+            val scored = people.indices.filter { i.photoId !in people[it].photos }
+                .map { it to Prints.dot(i.print, centres[it]) }
+                .filter { it.second >= p.join }
+                .sortedByDescending { it.second }
+            if (scored.isEmpty()) return -1
+            val close = scored.takeWhile { scored[0].second - it.second < p.tie }
+            if (close.size == 1) return close[0].first
+            return close.firstOrNull { people[it.first].existing in mixed }?.first ?: -2
+        }
+
         for (i in loose) {
-            val k = best(i, people, centres)
+            val k = pick(i)
+            if (k == -2) continue
             if (k >= 0) {
                 people[k].add(i)
                 centres[k] = people[k].centre()
@@ -97,31 +115,35 @@ object People {
         val loose = all.filter { it.personId == null }
             .sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }
             .map { Item(it.id, it.photoId, Prints.fromBytes(it.print)) }
-        for ((person, items) in group(known, loose)) {
+        val mixed = dao.people().filter { Split.isMixed(it.name) }.map { it.id }.toSet()
+        for ((person, items) in group(known, loose, mixed = mixed)) {
             val id = person ?: dao.insertPerson(Person())
             items.map { it.id }.chunked(500).forEach { dao.assign(it, id) }
         }
         tidy(dao)
     }
 
-    /** Moves faces the person picked to someone else (or to a new person with [newName]). Names stay as they are. */
-    suspend fun move(dao: PeopleDao, faceIds: List<Long>, to: Long?, newName: String?) {
-        if (faceIds.isEmpty()) return
+    /** Moves faces the person picked to someone else (or to a new person with [newName]). Returns who they went to. */
+    suspend fun move(dao: PeopleDao, faceIds: List<Long>, to: Long?, newName: String? = null): Long {
         val id = to ?: dao.insertPerson(Person(name = newName?.trim()?.ifEmpty { null }))
+        if (faceIds.isEmpty()) return id
         faceIds.chunked(500).forEach { dao.assign(it, id) }
-        tidy(dao)
+        return id
+    }
+
+    /** After moves: photo counts, and covers that are no longer the person's own face, for just these people. */
+    suspend fun tidy(dao: PeopleDao, who: Collection<Long>) {
+        val ids = who.toList()
+        if (ids.isEmpty()) return
+        dao.recount(ids)
+        val areas = dao.areas(ids).groupBy { it.personId }
+        for (person in dao.peopleById(ids)) {
+            val mine = areas[person.id] ?: continue
+            if (mine.any { it.id == person.coverFaceId }) continue
+            dao.setCover(person.id, mine.maxBy { it.area }.id)
+        }
     }
 
     /** Photo counts, and a cover for everyone whose cover face is no longer theirs: their largest face. */
-    private suspend fun tidy(dao: PeopleDao) {
-        dao.recount()
-        val faces = dao.allFaces().filter { it.personId != null }
-        val byId = faces.associateBy { it.id }
-        val byPerson = faces.groupBy { it.personId!! }
-        for (person in dao.people()) {
-            val mine = byPerson[person.id] ?: continue
-            if (byId[person.coverFaceId]?.personId == person.id) continue
-            dao.setCover(person.id, mine.maxBy { (it.right - it.left) * (it.bottom - it.top) }.id)
-        }
-    }
+    private suspend fun tidy(dao: PeopleDao) = tidy(dao, dao.people().map { it.id })
 }

@@ -62,6 +62,8 @@ data class Face(
     val bottom: Float,
     val print: ByteArray,
     val personId: Long? = null,
+    /** Colours of their clothes (see Fingerprints); empty when none show, null when not read yet. */
+    val outfit: ByteArray? = null,
 )
 
 /** Someone who appears in several photos. Named by the user, or not yet. */
@@ -207,11 +209,46 @@ interface PeopleDao {
 
     @Query("SELECT f.photoId AS photoId, p.id AS personId, p.name AS name FROM faces f JOIN people p ON p.id = f.personId")
     suspend fun whoIsWhere(): List<WhoWhere>
+
+    @Query(
+        "SELECT f.id, f.photoId, f.personId, ph.uri, f.left, f.top, f.right, f.bottom, f.print, f.outfit, ph.time " +
+            "FROM faces f JOIN photos ph ON ph.id = f.photoId WHERE f.personId IN (:people)",
+    )
+    suspend fun groupFaces(people: List<Long>): List<GroupFace>
+
+    @Query("SELECT * FROM people WHERE name = :name COLLATE NOCASE ORDER BY size DESC LIMIT 1")
+    suspend fun byName(name: String): Person?
+
+    @Query("SELECT f.id, f.photoId, ph.uri, f.left, f.top, f.right, f.bottom FROM faces f JOIN photos ph ON ph.id = f.photoId WHERE f.outfit IS NULL ORDER BY f.photoId LIMIT :n")
+    suspend fun undressed(n: Int): List<FaceToDress>
+
+    @Query("UPDATE faces SET outfit = :outfit WHERE id = :id")
+    suspend fun setOutfit(id: Long, outfit: ByteArray)
+
+    @Query("SELECT f.id, f.personId, (f.`right` - f.`left`) * (f.`bottom` - f.`top`) AS area FROM faces f WHERE f.personId IN (:people)")
+    suspend fun areas(people: List<Long>): List<FaceArea>
+
+    @Query("UPDATE people SET size = (SELECT COUNT(DISTINCT photoId) FROM faces WHERE personId = people.id) WHERE id IN (:people)")
+    suspend fun recount(people: List<Long>)
+
+    @Query("SELECT * FROM people WHERE id IN (:ids)")
+    suspend fun peopleById(ids: List<Long>): List<Person>
 }
+
+/** A face of someone being sorted, with what is needed to show it and tell it apart. */
+data class GroupFace(
+    val id: Long, val photoId: Long, val personId: Long?, val uri: String,
+    val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val print: ByteArray, val outfit: ByteArray?, val time: Long?,
+)
+
+data class FaceToDress(val id: Long, val photoId: Long, val uri: String, val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+data class FaceArea(val id: Long, val personId: Long, val area: Float)
 
 data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
 
-@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 5)
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 6)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun people(): PeopleDao
@@ -255,7 +292,14 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5).build()
+        // Clothes of each face, for telling look-alikes apart; read again for faces printed before.
+        private val V5_V6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE faces ADD COLUMN outfit BLOB")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6).build()
     }
 }
 

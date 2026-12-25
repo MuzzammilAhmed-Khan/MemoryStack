@@ -13,6 +13,7 @@ import app.paperalloy.memorystack.faces.FacePrinter
 import app.paperalloy.memorystack.faces.People
 import app.paperalloy.memorystack.scan.Analyzer
 import app.paperalloy.memorystack.scan.Gallery
+import app.paperalloy.memorystack.scan.Outfits
 import java.util.concurrent.TimeUnit
 
 /**
@@ -77,6 +78,11 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 }
                 android.util.Log.i("MemoryStack", "faces ${fp.printedFaces} in ${fp.modelMs} ms")
             }
+        }
+        // Clothes for faces read before 0.4.3 (quick: no face model).
+        if (!Outfits.fillIn(ctx, people, started + SLICE_MS)) {
+            People.update(people)
+            return Result.retry()
         }
         People.update(people)
         Events.regroup(dao, people)
