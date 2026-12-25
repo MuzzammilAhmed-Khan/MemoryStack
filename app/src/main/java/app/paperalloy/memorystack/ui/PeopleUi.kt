@@ -6,6 +6,13 @@ import android.graphics.Rect
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import app.paperalloy.memorystack.faces.People
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,31 +87,112 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val db = (ctx.applicationContext as MemoryStackApp).db
     val faces by remember(person.id) { db.people().facesOf(person.id) }.collectAsState(initial = emptyList())
+    val everyone by remember { db.people().cards(1) }.collectAsState(initial = emptyList())
     var name by remember(person.id) { mutableStateOf(person.name.orEmpty()) }
+    var picked by remember(person.id) { mutableStateOf(setOf<Long>()) }
+    var moving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(person.name ?: "Who is this?") },
-            navigationIcon = { OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) { Text("Back") } },
-        )
-    }) { pad ->
+
+    fun moveTo(to: Long?, newName: String?) {
+        val ids = picked.toList()
+        moving = false
+        picked = emptySet()
+        scope.launch {
+            People.move(db.people(), ids, to, newName)
+            // Album cards list the names, so rebuild them.
+            AnalyseWorker.regroupOnly(ctx)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(person.name ?: "Who is this?") },
+                navigationIcon = { OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) { Text("Back") } },
+            )
+        },
+        bottomBar = {
+            if (picked.isNotEmpty()) {
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("${picked.size} picked", Modifier.weight(1f))
+                        TextButton(onClick = { picked = emptySet() }) { Text("Clear") }
+                        Button(onClick = { moving = true }) { Text("Move to…") }
+                    }
+                }
+            }
+        },
+    ) { pad ->
         LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(8.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(onClick = {
-                        scope.launch {
-                            db.people().rename(person.id, name.trim().ifEmpty { null })
-                            // Album cards list the names, so rebuild them.
-                            AnalyseWorker.regroupOnly(ctx)
-                        }
-                    }) { Text("Save") }
+                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1f))
+                        Button(onClick = {
+                            scope.launch {
+                                db.people().rename(person.id, name.trim().ifEmpty { null })
+                                AnalyseWorker.regroupOnly(ctx)
+                            }
+                            onBack()
+                        }) { Text("Save") }
+                    }
+                    Text(
+                        "More than one person here? Tap the faces of one of them, then Move to… to give them their own name.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
                 }
             }
             items(faces, key = { it.id }) { f ->
-                Box(Modifier.padding(4.dp)) { FaceThumb(f.uri, f.left, f.top, f.right, f.bottom, 88.dp) }
+                val on = f.id in picked
+                Box(
+                    Modifier.padding(4.dp).clickable { picked = if (on) picked - f.id else picked + f.id },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FaceThumb(f.uri, f.left, f.top, f.right, f.bottom, 88.dp)
+                    if (on) {
+                        Box(Modifier.size(88.dp).clip(CircleShape).border(4.dp, MaterialTheme.colorScheme.primary, CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)))
+                        Text("✓", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
             }
         }
+    }
+
+    if (moving) {
+        val others = everyone.filter { it.id != person.id && it.name != null }
+        var newName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { moving = false },
+            title = { Text("Move ${picked.size} faces to") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(newName, { newName = it }, label = { Text("New person") }, singleLine = true, modifier = Modifier.weight(1f))
+                            Button(onClick = { moveTo(null, newName) }) { Text("Move") }
+                        }
+                    }
+                    items(others, key = { it.id }) { o ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { moveTo(o.id, null) }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            FaceThumb(o.uri, o.left, o.top, o.right, o.bottom, 40.dp)
+                            Text(o.name!!, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${o.size}", color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { moving = false }) { Text("Cancel") } },
+        )
     }
 }
 

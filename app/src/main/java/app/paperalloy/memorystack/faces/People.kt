@@ -97,19 +97,31 @@ object People {
         val loose = all.filter { it.personId == null }
             .sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }
             .map { Item(it.id, it.photoId, Prints.fromBytes(it.print)) }
-        if (loose.isEmpty()) return
         for ((person, items) in group(known, loose)) {
             val id = person ?: dao.insertPerson(Person())
             items.map { it.id }.chunked(500).forEach { dao.assign(it, id) }
         }
+        tidy(dao)
+    }
+
+    /** Moves faces the person picked to someone else (or to a new person with [newName]). Names stay as they are. */
+    suspend fun move(dao: PeopleDao, faceIds: List<Long>, to: Long?, newName: String?) {
+        if (faceIds.isEmpty()) return
+        val id = to ?: dao.insertPerson(Person(name = newName?.trim()?.ifEmpty { null }))
+        faceIds.chunked(500).forEach { dao.assign(it, id) }
+        tidy(dao)
+    }
+
+    /** Photo counts, and a cover for everyone whose cover face is no longer theirs: their largest face. */
+    private suspend fun tidy(dao: PeopleDao) {
         dao.recount()
-        // Cover: the person's largest face.
-        val byId = all.associateBy { it.id }
-        val now = dao.allFaces().filter { it.personId != null }.groupBy { it.personId!! }
+        val faces = dao.allFaces().filter { it.personId != null }
+        val byId = faces.associateBy { it.id }
+        val byPerson = faces.groupBy { it.personId!! }
         for (person in dao.people()) {
-            val faces = now[person.id] ?: continue
-            if (person.coverFaceId in byId && byId[person.coverFaceId]?.personId == person.id) continue
-            dao.setCover(person.id, faces.maxBy { (it.right - it.left) * (it.bottom - it.top) }.id)
+            val mine = byPerson[person.id] ?: continue
+            if (byId[person.coverFaceId]?.personId == person.id) continue
+            dao.setCover(person.id, mine.maxBy { (it.right - it.left) * (it.bottom - it.top) }.id)
         }
     }
 }
