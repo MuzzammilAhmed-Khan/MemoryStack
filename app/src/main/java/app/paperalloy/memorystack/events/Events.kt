@@ -29,7 +29,8 @@ object Events {
         dao.replaceEvents(
             events.map { (e, albumId) ->
                 val members = e.photoIds.mapNotNull { byId[it] }
-                val cover = members.maxBy { it.faces * 10 + if (it.timeKind == TimeKind.EXACT.name) 1 else 0 }
+                // A photo makes a better cover than a frame from a video.
+                val cover = members.maxBy { it.faces * 10 + (if (it.timeKind == TimeKind.EXACT.name) 1 else 0) - (if (it.duration != null) 1000 else 0) }
                 val labels = HashMap<String, Float>()
                 members.forEach { m -> Fingerprints.parseLabels(m.labels).forEach { (k, v) -> labels.merge(k, v, Float::plus) } }
                 EventRow(
@@ -37,6 +38,7 @@ object Events {
                     start = e.start,
                     end = e.end,
                     size = members.size,
+                    videos = members.count { it.duration != null },
                     coverId = cover.id,
                     coverUri = cover.uri,
                     labels = labels.entries.filter { it.key !in DULL }.sortedByDescending { it.value }.take(3).joinToString(", ") { it.key },

@@ -43,7 +43,8 @@ object Outfits {
             val batch = dao.undressed(200)
             if (batch.isEmpty()) return true
             for ((_, faces) in batch.groupBy { it.photoId }) {
-                val bmp = runCatching { decode(ctx, Uri.parse(faces.first().uri)) }.getOrNull()
+                val u = faces.first().uri
+                val bmp = runCatching { if (Media.isVideo(u)) Media.frame(ctx, Uri.parse(u), 512) else decode(ctx, Uri.parse(u)) }.getOrNull()
                 for (f in faces) {
                     val fp = bmp?.let { b ->
                         Outfits.of(b, Rect((f.left * b.width).toInt(), (f.top * b.height).toInt(), (f.right * b.width).toInt(), (f.bottom * b.height).toInt()))

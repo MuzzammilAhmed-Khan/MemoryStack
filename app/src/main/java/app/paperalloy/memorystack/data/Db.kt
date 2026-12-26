@@ -48,6 +48,8 @@ data class Photo(
     val eventId: Long? = null,
     /** 1 once its faces have face prints (or it has none worth printing). */
     @ColumnInfo(defaultValue = "0") val printed: Int = 0,
+    /** Length in ms when this is a video, else null. */
+    val duration: Long? = null,
     /** The album the user put it in (or kept it in); such photos are left out of automatic grouping. */
     val albumId: Long? = null,
 )
@@ -113,6 +115,8 @@ data class EventRow(
     @ColumnInfo(defaultValue = "") val who: String = "",
     /** Set when the user fixed this album by hand: it then stays as they left it. */
     val albumId: Long? = null,
+    /** How many of its items are videos. */
+    @ColumnInfo(defaultValue = "0") val videos: Int = 0,
     /** Towns its photos were taken in (GeoNames), or empty. */
     @ColumnInfo(defaultValue = "") val place: String = "",
     /** The name the user gave it. */
@@ -312,7 +316,7 @@ data class FaceArea(val id: Long, val personId: Long, val area: Float)
 
 data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
 
-@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class, Album::class], version = 8)
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class, Album::class], version = 9)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun people(): PeopleDao
@@ -380,7 +384,15 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7, V7_V8).build()
+        // Videos.
+        private val V8_V9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE photos ADD COLUMN duration INTEGER")
+                db.execSQL("ALTER TABLE events ADD COLUMN videos INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7, V7_V8, V8_V9).build()
     }
 }
 

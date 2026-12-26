@@ -57,7 +57,7 @@ class FacePrinter(private val ctx: Context) : AutoCloseable {
         private set
 
     suspend fun prints(photo: Photo): List<Face> {
-        val bmp = decode(Uri.parse(photo.uri))
+        val bmp = if (app.paperalloy.memorystack.scan.Media.isVideo(photo.uri)) app.paperalloy.memorystack.scan.Media.frame(ctx, Uri.parse(photo.uri), MAX_SIDE) else decode(Uri.parse(photo.uri))
         try {
             val found = detector.process(InputImage.fromBitmap(bmp, 0)).await()
                 .filter { it.boundingBox.width() >= MIN_FACE_PX && abs(it.headEulerAngleY) <= 40f }

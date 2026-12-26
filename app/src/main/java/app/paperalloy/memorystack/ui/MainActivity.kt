@@ -142,8 +142,10 @@ private fun HomeScreen(
 ) {
     val ctx = LocalContext.current
     var allowed by remember { mutableStateOf(Gallery.hasPhotos(ctx)) }
+    var videos by remember { mutableStateOf(Gallery.hasVideos(ctx)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed = Gallery.hasPhotos(ctx)
+        videos = Gallery.hasVideos(ctx)
         if (allowed) AnalyseWorker.start(ctx)
     }
     val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
@@ -178,6 +180,10 @@ private fun HomeScreen(
                                 Text("With a date: ${c.withTime} · with a place: ${c.withPlace} · with people: ${c.withFaces}")
                                 Text("${events.size} events · ${c.inEvents} photos in them")
                                 if (c.withFaces > 0) Text("Faces recognised in ${c.printed} of ${c.withFaces} photos with people · ${people.size} people")
+                            }
+                            if (!videos) {
+                                Text("Videos can go into the albums too, next to the photos taken around them.", style = MaterialTheme.typography.bodySmall)
+                                OutlinedButton(onClick = { ask.launch(Gallery.requestVideos) }) { Text("Allow video access") }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { AnalyseWorker.start(ctx) }) { Text("Read new photos") }
@@ -264,17 +270,12 @@ private fun SwipeCard(onKeep: () -> Unit, onMerge: (() -> Unit)?, content: @Comp
 private fun EventCard(e: EventRow, withTime: Boolean, onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                model = e.coverUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)),
-            )
+            MediaThumb(e.coverUri, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)))
             Spacer(Modifier.width(12.dp))
             Column {
                 Text((e.name ?: title(e, withTime)) + if (e.albumId != null) "  ✓" else "", style = MaterialTheme.typography.titleMedium)
                 if (e.name != null) Text(title(e, withTime), style = MaterialTheme.typography.bodySmall)
-                Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
+                Text((if (e.videos > 0) "${e.size - e.videos} photos · ${e.videos} videos" else "${e.size} photos") + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
                 if (e.who.isNotEmpty()) Text(e.who, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
                 Text(place(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)

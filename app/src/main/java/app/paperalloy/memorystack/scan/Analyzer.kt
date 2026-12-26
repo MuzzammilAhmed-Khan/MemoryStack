@@ -9,6 +9,8 @@ import androidx.exifinterface.media.ExifInterface
 import app.paperalloy.memorystack.data.Photo
 import app.paperalloy.memorystack.events.Fingerprints
 import app.paperalloy.memorystack.events.PhotoTimes
+import app.paperalloy.memorystack.events.PhotoTime
+import app.paperalloy.memorystack.events.TimeKind
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -33,11 +35,20 @@ class Analyzer(private val ctx: Context) : AutoCloseable {
 
     suspend fun analyse(photo: Photo, withLocation: Boolean): Photo {
         val uri = Uri.parse(photo.uri)
-        val exif = readExif(uri, withLocation)
-        val time = PhotoTimes.of(exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif?.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED), photo.name)
-        val latLon = exif?.latLong?.takeIf { it[0] != 0.0 || it[1] != 0.0 }
+        val video = Media.isVideo(photo.uri)
+        val time: PhotoTime
+        val latLon: DoubleArray?
+        if (video) {
+            val v = Media.info(ctx, uri, withLocation)
+            time = v.time?.let { PhotoTime(it, TimeKind.EXACT) } ?: PhotoTimes.of(null, photo.name)
+            latLon = if (v.lat != null && v.lon != null) doubleArrayOf(v.lat, v.lon) else null
+        } else {
+            val exif = readExif(uri, withLocation)
+            time = PhotoTimes.of(exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif?.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED), photo.name)
+            latLon = exif?.latLong?.takeIf { it[0] != 0.0 || it[1] != 0.0 }
+        }
 
-        val bmp = decode(uri)
+        val bmp = if (video) Media.frame(ctx, uri, MAX_SIDE) else decode(uri)
         try {
             if (bmp.width < 200 || bmp.height < 200) return photo.copy(analysed = true, skipped = "too small")
             val input = InputImage.fromBitmap(bmp, 0)

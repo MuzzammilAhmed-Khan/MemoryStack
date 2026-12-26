@@ -40,6 +40,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.material3.Button
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import app.paperalloy.memorystack.scan.Media
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 /** One photo to show full size; [left]..[bottom] mark a face on it (fractions of the photo). */
@@ -60,7 +69,15 @@ fun PhotoViewer(shots: List<Shot>, start: Int, onClose: () -> Unit) {
     val pager = rememberPagerState(initialPage = start.coerceIn(0, shots.lastIndex)) { shots.size }
     var chrome by remember { mutableStateOf(true) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i -> Zoomable(shots[i], onTap = { chrome = !chrome }) }
+        val ctx = LocalContext.current
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i ->
+            Box(Modifier.fillMaxSize()) {
+                Zoomable(shots[i], onTap = { chrome = !chrome })
+                if (Media.isVideo(shots[i].uri)) {
+                    Button(onClick = { play(ctx, shots[i].uri) }, modifier = Modifier.align(Alignment.Center)) { Text("▶  Play video") }
+                }
+            }
+        }
         if (chrome) {
             Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -104,13 +121,25 @@ private fun Zoomable(shot: Shot, onTap: () -> Unit) {
             }
             .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
     ) {
-        AsyncImage(
-            model = shot.uri,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-            onSuccess = { image = it.painter.intrinsicSize },
-        )
+        if (Media.isVideo(shot.uri)) {
+            // The middle frame: the one faces were found on.
+            val ctx = LocalContext.current
+            val frame by produceState<android.graphics.Bitmap?>(null, shot.uri) {
+                value = withContext(Dispatchers.IO) { runCatching { Media.frame(ctx, Uri.parse(shot.uri), 1280) }.getOrNull() }
+            }
+            frame?.let { b ->
+                androidx.compose.runtime.LaunchedEffect(b) { image = Size(b.width.toFloat(), b.height.toFloat()) }
+                Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+        } else {
+            AsyncImage(
+                model = shot.uri,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { image = it.painter.intrinsicSize },
+            )
+        }
         val l = shot.left; val t = shot.top; val r = shot.right; val b = shot.bottom
         if (l != null && t != null && r != null && b != null && image != Size.Unspecified && image.width > 0 && image.height > 0) {
             val stroke = with(LocalDensity.current) { 3.dp.toPx() }

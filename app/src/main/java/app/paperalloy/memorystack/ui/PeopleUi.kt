@@ -259,6 +259,7 @@ fun FaceThumb(uri: String?, left: Float?, top: Float?, right: Float?, bottom: Fl
     val bmp by produceState<Bitmap?>(null, uri, left, top) {
         if (uri == null || left == null || top == null || right == null || bottom == null) return@produceState
         value = withContext(Dispatchers.IO) {
+            if (app.paperalloy.memorystack.scan.Media.isVideo(uri)) return@withContext runCatching { videoFace(ctx, uri, left, top, right, bottom, px) }.getOrNull()
             runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, Uri.parse(uri))) { d, info, _ ->
                     d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -331,3 +332,18 @@ private fun PersonTile(p: PersonCard, onOpen: (Long) -> Unit) {
 
 /** Someone seen in fewer photos than this is listed only on request. */
 private const val PEOPLE_MIN = 3
+
+/** A face cut out of a video's middle frame (the frame its box was found on). */
+private fun videoFace(ctx: android.content.Context, uri: String, left: Float, top: Float, right: Float, bottom: Float, px: Int): Bitmap {
+    val f = app.paperalloy.memorystack.scan.Media.frame(ctx, Uri.parse(uri), 1280)
+    val w = f.width; val h = f.height
+    val cx = (left + right) / 2 * w
+    val cy = (top + bottom) / 2 * h
+    val half = max((right - left) * w, (bottom - top) * h) * 0.8f
+    val x0 = (cx - half).toInt().coerceIn(0, w - 1); val y0 = (cy - half).toInt().coerceIn(0, h - 1)
+    val x1 = (cx + half).toInt().coerceIn(x0 + 1, w); val y1 = (cy + half).toInt().coerceIn(y0 + 1, h)
+    val crop = Bitmap.createBitmap(f, x0, y0, x1 - x0, y1 - y0)
+    val out = if (crop.width > px * 2) Bitmap.createScaledBitmap(crop, px, (px.toFloat() * crop.height / crop.width).toInt().coerceAtLeast(1), true) else crop
+    if (out !== f) f.recycle()
+    return out
+}

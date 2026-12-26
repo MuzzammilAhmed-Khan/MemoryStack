@@ -180,12 +180,8 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AsyncImage(
-                            model = p.uri,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)),
-                        )
+                        MediaThumb(p.uri, Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)))
+                        if (p.duration != null) VideoBadge(p.duration, Modifier.align(Alignment.BottomEnd))
                         if (on) {
                             Box(
                                 Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp))
@@ -243,7 +239,7 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AsyncImage(o.coverUri, null, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                            MediaThumb(o.coverUri, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)))
                             Column(Modifier.weight(1f)) {
                                 Text(o.name ?: title(o, timed(o)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${o.size} photos", color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.labelSmall)

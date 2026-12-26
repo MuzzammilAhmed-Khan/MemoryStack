@@ -4,6 +4,8 @@
 
     <!-- Photos: grouping the whole gallery into events is the app's core function. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Videos go into the same albums as the photos taken around them. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Where a photo was taken (EXIF GPS), one of the signals that ties photos to an event. -->
