@@ -95,11 +95,12 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         private const val SLICE_MS = 7 * 60_000L
         private const val NAME = "analyse"
 
-        fun start(ctx: Context) {
+        /** Reads new photos. [again]: run once more after a run already going (new access was just granted). */
+        fun start(ctx: Context, again: Boolean = false) {
             val req = OneTimeWorkRequestBuilder<AnalyseWorker>()
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(ctx).enqueueUniqueWork(NAME, ExistingWorkPolicy.KEEP, req)
+            WorkManager.getInstance(ctx).enqueueUniqueWork(NAME, if (again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, req)
         }
 
         fun regroupOnly(ctx: Context) {

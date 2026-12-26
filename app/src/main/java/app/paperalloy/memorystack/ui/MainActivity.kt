@@ -146,7 +146,7 @@ private fun HomeScreen(
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed = Gallery.hasPhotos(ctx)
         videos = Gallery.hasVideos(ctx)
-        if (allowed) AnalyseWorker.start(ctx)
+        if (allowed) AnalyseWorker.start(ctx, again = true)
     }
     val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
     val scope = rememberCoroutineScope()
