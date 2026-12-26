@@ -74,7 +74,7 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
     val scope = rememberCoroutineScope()
     fun timed(x: EventRow) = oneDay(x) in busyDays
     var viewing by remember(e.id) { mutableStateOf<Int?>(null) }
-    val places by androidx.compose.runtime.produceState<Places?>(null) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Places.get(ctx) }.getOrNull() } }
+    val places by androidx.compose.runtime.produceState<Places?>(null) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Places.orNull(ctx) } }
     // In the order shown: by day.
     val ordered = remember(photos) { photos.sortedWith(compareBy({ it.time == null }, { it.time ?: 0L }, { it.name })) }
     viewing?.let { at ->

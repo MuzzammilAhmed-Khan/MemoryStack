@@ -77,9 +77,16 @@ class Places private constructor(
 
         @Volatile private var loaded: Places? = null
 
+        /** Gzipped text; not named .gz, or the build unpacks and renames it. */
+        private const val FILE = "places.bin"
+
+        /** The list, or null when it can't be read: albums then just go without town names. */
+        fun orNull(ctx: Context): Places? = runCatching { get(ctx) }
+            .onFailure { android.util.Log.w("MemoryStack", "places: ${it.javaClass.simpleName}") }.getOrNull()
+
         /** The bundled list, read once (about half a second). */
         fun get(ctx: Context): Places = loaded ?: synchronized(this) {
-            loaded ?: ctx.assets.open("places.tsv.gz").use(::read).also { loaded = it }
+            loaded ?: ctx.assets.open(FILE).use(::read).also { loaded = it }
         }
 
         fun read(input: InputStream): Places {

@@ -51,7 +51,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 }
                 if (System.currentTimeMillis() - started > SLICE_MS) {
                     // Show the events found so far while the rest is read.
-                    Events.regroup(dao, people, Places.get(applicationContext))
+                    Events.regroup(dao, people, Places.orNull(applicationContext))
                     return Result.retry()
                 }
             }
@@ -73,7 +73,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                     if (System.currentTimeMillis() - started > SLICE_MS) {
                         android.util.Log.i("MemoryStack", "faces ${fp.printedFaces} in ${fp.modelMs} ms")
                         People.update(people)
-                        Events.regroup(dao, people, Places.get(applicationContext))
+                        Events.regroup(dao, people, Places.orNull(applicationContext))
                         return Result.retry()
                     }
                 }
@@ -86,7 +86,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             return Result.retry()
         }
         People.update(people)
-        Events.regroup(dao, people, Places.get(applicationContext))
+        Events.regroup(dao, people, Places.orNull(applicationContext))
         return Result.success()
     }
 
@@ -113,7 +113,7 @@ class RegroupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         val db = (applicationContext as MemoryStackApp).db
         People.update(db.people())
-        Events.regroup(db.photos(), db.people(), Places.get(applicationContext))
+        Events.regroup(db.photos(), db.people(), Places.orNull(applicationContext))
         return Result.success()
     }
 }

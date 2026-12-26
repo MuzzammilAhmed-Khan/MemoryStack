@@ -15,8 +15,8 @@ android {
         applicationId = "app.paperalloy.memorystack"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.5.1"
+        versionCode = 16
+        versionName = "0.5.2"
     }
 
     // Upload key lives outside the repo in keystore.properties (storeFile, storePassword, keyAlias, keyPassword).
