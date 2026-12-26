@@ -88,12 +88,15 @@ object Split {
         private val mean: FloatArray = average(group.map { it.print })
         private val centres: List<FloatArray?>
         private val times: List<LongArray>
+        /** Photos each name is already in: nobody is in a photo twice. */
+        private val photos: List<Set<Long>>
         val counts: IntArray = IntArray(n)
 
         init {
             val byName = group.filter { it.id in labels }.groupBy { labels.getValue(it.id) }
             centres = (0 until n).map { k -> byName[k]?.let { fs -> Prints.normalise(average(fs.map(::centred))) } }
             times = (0 until n).map { k -> byName[k].orEmpty().mapNotNull { it.time }.sorted().toLongArray() }
+            photos = (0 until n).map { k -> byName[k].orEmpty().map { it.photoId }.toHashSet() }
             for ((k, fs) in byName) if (k in 0 until n) counts[k] = fs.size
         }
 
@@ -108,8 +111,25 @@ object Split {
             val t = piece.time
             return FloatArray(n) { k ->
                 val c = centres[k] ?: return@FloatArray Float.NaN
+                if (piece.faces.any { it.photoId in photos[k] }) return@FloatArray Float.NaN
                 Prints.dot(v, c) + if (t == null) 0f else p.timeWeight * near(times[k], t)
             }
+        }
+
+        /**
+         * Sorts every piece it is sure of, best first, so that two pieces from one photo never go to
+         * the same name. Returns each sorted piece with its name.
+         */
+        fun sortAll(pieces: List<Piece>): List<Pair<Piece, Int>> {
+            val taken = photos.map { HashSet(it) }
+            val out = ArrayList<Pair<Piece, Int>>()
+            for ((pc, g) in pieces.mapNotNull { pc -> guess(pc)?.takeIf { it.second >= p.margin }?.let { pc to it } }.sortedByDescending { it.second.second }) {
+                val k = g.first
+                if (pc.faces.any { it.photoId in taken[k] }) continue
+                taken[k] += pc.faces.map { it.photoId }
+                out += pc to k
+            }
+            return out
         }
 
         /** The best name and how far ahead of the next it is; null until two names have faces. */
@@ -117,6 +137,9 @@ object Split {
             if (known < 2) return null
             val s = scores(piece)
             val order = s.indices.filter { !s[it].isNaN() }.sortedByDescending { s[it] }
+            if (order.isEmpty()) return null
+            // Only one name left (the others are in its photos already): could still be someone else, so not sure.
+            if (order.size == 1) return order[0] to 0f
             return order[0] to (s[order[0]] - s[order[1]])
         }
 

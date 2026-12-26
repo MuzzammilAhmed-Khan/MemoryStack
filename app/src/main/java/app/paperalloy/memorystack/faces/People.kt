@@ -110,6 +110,8 @@ object People {
     }
 
     suspend fun update(dao: PeopleDao) {
+        mergeSameNames(dao)
+        dropDoubles(dao)
         val all = dao.allFaces()
         val known = all.filter { it.personId != null }.groupBy({ it.personId!! }) { Item(it.id, it.photoId, Prints.fromBytes(it.print)) }
         val loose = all.filter { it.personId == null }
@@ -121,6 +123,33 @@ object People {
             items.map { it.id }.chunked(500).forEach { dao.assign(it, id) }
         }
         tidy(dao)
+    }
+
+    /** Two people with the same name look the same in the app, so they are one person: the bigger one keeps it. */
+    private suspend fun mergeSameNames(dao: PeopleDao) {
+        val named = dao.people().filter { !it.name.isNullOrBlank() }.groupBy { it.name!!.trim().lowercase() }
+        for ((_, same) in named) {
+            if (same.size < 2) continue
+            val keep = same.maxBy { it.size }
+            for (o in same) if (o.id != keep.id) { dao.reassign(o.id, keep.id); dao.rename(o.id, null) }
+        }
+    }
+
+    /**
+     * One person twice in a photo (from sorting look-alikes): keep the face most like them; the
+     * other goes back to be placed again, and can then no longer go to them.
+     */
+    private suspend fun dropDoubles(dao: PeopleDao) {
+        val faces = dao.allFaces().filter { it.personId != null }
+        val out = ArrayList<Long>()
+        for ((_, mine) in faces.groupBy { it.personId!! }) {
+            val doubles = mine.groupBy { it.photoId }.values.filter { it.size > 1 }
+            if (doubles.isEmpty()) continue
+            val prints = mine.map { Prints.fromBytes(it.print) }
+            val centre = Prints.normalise(FloatArray(prints[0].size) { i -> prints.sumOf { it[i].toDouble() }.toFloat() })
+            for (d in doubles) out += d.sortedByDescending { Prints.dot(Prints.fromBytes(it.print), centre) }.drop(1).map { it.id }
+        }
+        out.chunked(500).forEach { dao.unassign(it) }
     }
 
     /** Moves faces the person picked to someone else (or to a new person with [newName]). Returns who they went to. */

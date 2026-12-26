@@ -87,4 +87,19 @@ class SplitTest {
         val noPile = People.group(known - 3L, listOf(mid))
         assertTrue(noPile.none { it.first != null })
     }
+
+    @Test fun sortingNeverPutsSomeoneTwiceInOnePhoto() {
+        val a = own(); val b = own()
+        val fa = (0 until 10).map { Split.F(it.toLong(), it.toLong(), null, face(a), null) }
+        // Two faces of a in photo 500 (a mirror, a poster): only one of them may go to a.
+        val extra = listOf(Split.F(50, 500, null, face(a), null), Split.F(51, 500, null, face(a), null))
+        val fb = (0 until 10).map { Split.F(100L + it, 100L + it, null, face(b), null) }
+        val labels = (fa.take(4).map { it.id to 0 } + fb.take(4).map { it.id to 1 }).toMap()
+        val m = Split.Model(fa + fb + extra, labels, 2)
+        val sorted = m.sortAll(extra.map { Split.Piece(listOf(it)) })
+        assertTrue(sorted.count { it.second == 0 } <= 1)
+        // A piece from a photo a is already in is never guessed as a.
+        val inPhoto = Split.Piece(listOf(Split.F(60, fa[0].photoId, null, face(a), null)))
+        assertTrue(m.guess(inPhoto)?.first != 0)
+    }
 }

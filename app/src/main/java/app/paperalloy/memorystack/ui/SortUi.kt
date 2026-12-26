@@ -176,7 +176,7 @@ fun SortScreen(bucket: PersonCard, names: List<String>, onDone: () -> Unit) {
                 if (s.model.canSort && s.left.isNotEmpty()) {
                     Button(onClick = {
                         val m = s.model
-                        val sorted = s.left.mapNotNull { p -> m.sure(p)?.let { p to it } }
+                        val sorted = m.sortAll(s.left)
                         sorted.groupBy({ it.second }) { it.first }.forEach { (k, ps) -> moveOut(ps.flatMap { it.ids }, s.targets[k]) }
                         sorted.forEach { (p, _) -> s.left = s.left - p }
                         val faces = sorted.sumOf { it.first.size }

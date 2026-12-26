@@ -216,7 +216,7 @@ interface PeopleDao {
     )
     suspend fun groupFaces(people: List<Long>): List<GroupFace>
 
-    @Query("SELECT * FROM people WHERE name = :name COLLATE NOCASE ORDER BY size DESC LIMIT 1")
+    @Query("SELECT * FROM people WHERE trim(name) = trim(:name) COLLATE NOCASE ORDER BY size DESC LIMIT 1")
     suspend fun byName(name: String): Person?
 
     @Query("SELECT f.id, f.photoId, ph.uri, f.left, f.top, f.right, f.bottom FROM faces f JOIN photos ph ON ph.id = f.photoId WHERE f.outfit IS NULL ORDER BY f.photoId LIMIT :n")
@@ -230,6 +230,12 @@ interface PeopleDao {
 
     @Query("UPDATE people SET size = (SELECT COUNT(DISTINCT photoId) FROM faces WHERE personId = people.id) WHERE id IN (:people)")
     suspend fun recount(people: List<Long>)
+
+    @Query("UPDATE faces SET personId = NULL WHERE id IN (:ids)")
+    suspend fun unassign(ids: List<Long>)
+
+    @Query("UPDATE faces SET personId = :to WHERE personId = :from")
+    suspend fun reassign(from: Long, to: Long)
 
     @Query("SELECT * FROM people WHERE id IN (:ids)")
     suspend fun peopleById(ids: List<Long>): List<Person>
