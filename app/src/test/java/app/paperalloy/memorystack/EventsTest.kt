@@ -171,4 +171,25 @@ class EventsTest {
         val events = Grouper().group(days)
         assertEquals(4, events.size)
     }
+
+    @Test fun albumsFixedByHandStayAsTheyAre() {
+        fun ph(id: Long, album: Long?, time: Long?, folder: String = "dcim/camera/") = app.paperalloy.memorystack.data.Photo(
+            id = id, uri = "u$id", name = "IMG_$id.jpg", folder = folder, mime = "image/jpeg", modified = 0, added = id,
+            time = time, timeKind = if (time != null) "EXACT" else "NONE", scene = ByteArray(52) { id.toByte() }, albumId = album,
+        )
+        val kept = Events.keptEvents(listOf(ph(1, 7, 3_000), ph(2, 7, 1_000), ph(3, 7, null), ph(4, 9, null)))
+        assertEquals(2, kept.size)
+        val (dated, a) = kept.single { it.second == 7L }
+        assertEquals(EventKind.DATED, dated.kind)
+        assertEquals(1_000L, dated.start)
+        assertEquals(3_000L, dated.end)
+        assertEquals(listOf(2L, 1L, 3L), dated.photoIds)
+        assertEquals(7L, a)
+        assertEquals(EventKind.UNDATED, kept.single { it.second == 9L }.first.kind)
+
+        // Of two copies, the one in an album wins even from a folder of copies.
+        fun copy(id: Long, album: Long?, folder: String) = ph(id, album, 5_000, folder).copy(name = "same.jpg", scene = ByteArray(52) { 3 })
+        val left = Events.withoutCopies(listOf(copy(10, null, "dcim/camera/"), copy(11, 4, "download/"))).map { it.id }
+        assertEquals(listOf(11L), left)
+    }
 }

@@ -48,7 +48,19 @@ data class Photo(
     val eventId: Long? = null,
     /** 1 once its faces have face prints (or it has none worth printing). */
     @ColumnInfo(defaultValue = "0") val printed: Int = 0,
+    /** The album the user put it in (or kept it in); such photos are left out of automatic grouping. */
+    val albumId: Long? = null,
 )
+
+/** An album the user fixed by hand: renamed, merged, split, photos moved in or out, or kept as it was. */
+@Entity(tableName = "albums")
+data class Album(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String? = null,
+    val made: Long = 0,
+)
+
+data class PhotoAlbum(val id: Long, val albumId: Long?)
 
 /** One face in one photo, with its AuraFace print (512 floats, length 1). */
 @Entity(tableName = "faces", indices = [Index("photoId"), Index("personId")])
@@ -99,6 +111,10 @@ data class EventRow(
     val homeKm: Double? = null,
     /** Names of the people in it, most photos first. */
     @ColumnInfo(defaultValue = "") val who: String = "",
+    /** Set when the user fixed this album by hand: it then stays as they left it. */
+    val albumId: Long? = null,
+    /** The name the user gave it. */
+    val name: String? = null,
 )
 
 data class Counts(val total: Int, val analysed: Int, val skipped: Int, val withTime: Int, val withPlace: Int, val withFaces: Int, val inEvents: Int, val printed: Int)
@@ -156,6 +172,46 @@ interface PhotoDao {
 
     @Query("UPDATE photos SET eventId = :eventId WHERE id IN (:ids)")
     suspend fun setEvent(ids: List<Long>, eventId: Long)
+
+    @Query("SELECT * FROM events WHERE id = :id")
+    suspend fun event(id: Long): EventRow?
+
+    @Query("SELECT id FROM photos WHERE eventId = :eventId")
+    suspend fun photoIdsOf(eventId: Long): List<Long>
+
+    @Query("SELECT id, albumId FROM photos WHERE eventId IN (:eventIds)")
+    suspend fun albumsOfEvents(eventIds: List<Long>): List<PhotoAlbum>
+
+    @Query("UPDATE photos SET albumId = :albumId WHERE id IN (:ids)")
+    suspend fun setAlbumOf(ids: List<Long>, albumId: Long?)
+
+    @Transaction
+    suspend fun setAlbum(ids: List<Long>, albumId: Long?) = ids.chunked(500).forEach { setAlbumOf(it, albumId) }
+
+    @Query("UPDATE photos SET albumId = NULL WHERE albumId = :albumId")
+    suspend fun emptyAlbum(albumId: Long)
+
+    @Query("SELECT * FROM albums")
+    suspend fun albums(): List<Album>
+
+    @Query("SELECT * FROM albums WHERE id IN (:ids)")
+    suspend fun albums(ids: List<Long>): List<Album>
+
+    @Insert
+    suspend fun insertAlbum(a: Album): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putAlbums(a: List<Album>)
+
+    @Query("UPDATE albums SET name = :name WHERE id = :id")
+    suspend fun renameAlbum(id: Long, name: String?)
+
+    @Query("DELETE FROM albums WHERE id NOT IN (SELECT albumId FROM photos WHERE albumId IS NOT NULL)")
+    suspend fun dropEmptyAlbums()
+
+    /** Shows a fix on the album's card straight away, before the next regroup. */
+    @Query("UPDATE events SET albumId = :albumId, name = :name WHERE id = :id")
+    suspend fun markEvent(id: Long, albumId: Long, name: String?)
 
     @Transaction
     suspend fun replaceEvents(events: List<Pair<EventRow, List<Long>>>) {
@@ -254,7 +310,7 @@ data class FaceArea(val id: Long, val personId: Long, val area: Float)
 
 data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
 
-@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class], version = 6)
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class, Album::class], version = 7)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun people(): PeopleDao
@@ -305,7 +361,17 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6).build()
+        // Albums fixed by hand.
+        private val V6_V7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE photos ADD COLUMN albumId INTEGER")
+                db.execSQL("ALTER TABLE events ADD COLUMN albumId INTEGER")
+                db.execSQL("ALTER TABLE events ADD COLUMN name TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `albums` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT, `made` INTEGER NOT NULL)")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7).build()
     }
 }
 

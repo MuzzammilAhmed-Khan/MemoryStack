@@ -101,7 +101,6 @@ private class SortState(
     }
 }
 
-private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
 
 /** Swipe each piece to the person it is: right, left, up, down for the first four names. */
 @OptIn(ExperimentalMaterial3Api::class)

@@ -49,7 +49,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import app.paperalloy.memorystack.MemoryStackApp
+import app.paperalloy.memorystack.events.Albums
+import kotlinx.coroutines.launch
 import app.paperalloy.memorystack.data.Counts
 import app.paperalloy.memorystack.data.PersonCard
 import app.paperalloy.memorystack.data.EventRow
@@ -80,15 +94,18 @@ class MainActivity : ComponentActivity() {
                 val person = everyone.firstOrNull { it.id == openPerson }
                 // Kept out here so the list stays where it was after opening an event and coming back.
                 val homeList = rememberLazyListState()
-                val event = events.firstOrNull { it.id == open }
+                // A fixed album keeps its album id through regroups (the event id changes), so it stays open.
+                var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
+                val event = openAlbum?.let { a -> events.firstOrNull { it.albumId == a } } ?: events.firstOrNull { it.id == open }
                 // Days with more than one album: those titles also show the time, so they can be told apart.
                 val busyDays = remember(events) { events.mapNotNull { oneDay(it) }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys }
                 if (person != null) {
                     BackHandler { openPerson = null }
                     PersonScreen(person, onBack = { openPerson = null })
                 } else if (event != null) {
-                    BackHandler { open = null }
-                    EventScreen(event, oneDay(event) in busyDays, onBack = { open = null })
+                    val close = { open = null; openAlbum = null }
+                    BackHandler { close() }
+                    EventScreen(event, events, busyDays, onKept = { openAlbum = it }, onBack = close)
                 } else {
                     HomeScreen(counts, events, people, busyDays, homeList, onOpen = { open = it }, onPerson = { openPerson = it })
                 }
@@ -114,7 +131,10 @@ private fun HomeScreen(
         allowed = Gallery.hasPhotos(ctx)
         if (allowed) AnalyseWorker.start(ctx)
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("MemoryStack") }) }) { pad ->
+    val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
+    val scope = rememberCoroutineScope()
+    val snack = remember { SnackbarHostState() }
+    Scaffold(topBar = { TopAppBar(title = { Text("MemoryStack") }) }, snackbarHost = { SnackbarHost(snack) }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -140,9 +160,69 @@ private fun HomeScreen(
                 }
             }
             if (people.isNotEmpty()) item { PeopleRow(people, onPerson) }
-            items(events, key = { it.id }) { e -> EventCard(e, oneDay(e) in busyDays, onClick = { onOpen(e.id) }) }
+            if (events.isNotEmpty()) item {
+                Text(
+                    "Swipe an album right to keep it as it is, left to merge it with the one below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+            itemsIndexed(events, key = { _, e -> e.id }) { i, e ->
+                val below = events.getOrNull(i + 1)
+                SwipeCard(
+                    onKeep = {
+                        scope.launch {
+                            if (e.albumId != null) snack.showSnackbar("Already kept. Open it to change it.")
+                            else {
+                                Albums.keep(dao, e)
+                                snack.showSnackbar("Kept. New photos won't be added to it.")
+                            }
+                        }
+                    },
+                    onMerge = below?.let { b ->
+                        {
+                            scope.launch {
+                                val undo = Albums.merge(dao, e, b)
+                                AnalyseWorker.regroupOnly(ctx)
+                                if (snack.showSnackbar("Merged with the album below", "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                                    Albums.undo(dao, undo)
+                                    AnalyseWorker.regroupOnly(ctx)
+                                }
+                            }
+                        }
+                    },
+                ) { EventCard(e, oneDay(e) in busyDays, onClick = { onOpen(e.id) }) }
+            }
         }
     }
+}
+
+/** Right: keep the album as it is. Left: merge it with the one below. The card springs back either way. */
+@Composable
+private fun SwipeCard(onKeep: () -> Unit, onMerge: (() -> Unit)?, content: @Composable () -> Unit) {
+    val keep by rememberUpdatedState(onKeep)
+    val merge by rememberUpdatedState(onMerge)
+    val state = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+        when (v) {
+            SwipeToDismissBoxValue.StartToEnd -> keep()
+            SwipeToDismissBoxValue.EndToStart -> merge?.invoke()
+            else -> {}
+        }
+        false
+    })
+    SwipeToDismissBox(
+        state,
+        enableDismissFromEndToStart = onMerge != null,
+        backgroundContent = {
+            val left = state.dismissDirection == SwipeToDismissBoxValue.EndToStart
+            Box(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 20.dp),
+                contentAlignment = if (left) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                Text(if (left) "Merge with the album below" else "✓ Keep as it is", color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        },
+    ) { content() }
 }
 
 @Composable
@@ -157,7 +237,8 @@ private fun EventCard(e: EventRow, withTime: Boolean, onClick: () -> Unit) {
             )
             Spacer(Modifier.width(12.dp))
             Column {
-                Text(title(e, withTime), style = MaterialTheme.typography.titleMedium)
+                Text((e.name ?: title(e, withTime)) + if (e.albumId != null) "  ✓" else "", style = MaterialTheme.typography.titleMedium)
+                if (e.name != null) Text(title(e, withTime), style = MaterialTheme.typography.bodySmall)
                 Text("${e.size} photos" + if (e.people > 0) " · up to ${e.people} people" else "", style = MaterialTheme.typography.bodyMedium)
                 if (e.who.isNotEmpty()) Text(e.who, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 if (e.labels.isNotEmpty()) Text(e.labels, style = MaterialTheme.typography.bodySmall)
@@ -167,53 +248,13 @@ private fun EventCard(e: EventRow, withTime: Boolean, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EventScreen(e: EventRow, withTime: Boolean, onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
-    val photos by remember(e.id) { dao.photosOf(e.id) }.collectAsState(initial = emptyList())
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(title(e, withTime)) },
-            navigationIcon = { OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) { Text("Back") } },
-        )
-    }) { pad ->
-        LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(4.dp)) {
-            // Several days: one section per day.
-            val days = photos.groupBy { p -> p.time?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() } }
-            val dated = days.keys.filterNotNull().sorted()
-            val sections = if (dated.size > 1) dated.map { it to days.getValue(it) } + listOfNotNull(days[null]?.let { null to it }) else listOf(null to photos)
-            sections.forEachIndexed { i, (day, list) ->
-                if (dated.size > 1) {
-                    item(key = "day-$i", span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            if (day == null) "Shared later" else "Day ${i + 1} · ${DAY.format(day)}",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp),
-                        )
-                    }
-                }
-                items(list, key = { it.id }) { p ->
-                    AsyncImage(
-                        model = p.uri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.padding(2.dp).aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /** Someone seen in fewer photos than this is not listed under People (yet). */
 private const val MIN_PERSON_PHOTOS = 3
 
-private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
+internal val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
 
 /** Where the event was, as far as the photos tell. */
-private fun place(e: EventRow): String {
+internal fun place(e: EventRow): String {
     if (e.located == 0) return "No location in these photos"
     val km = e.homeKm ?: return "${e.located} of ${e.size} photos located · home not known yet"
     val where = when {
@@ -227,14 +268,14 @@ private fun place(e: EventRow): String {
 private val CLOCK = DateTimeFormatter.ofPattern("h:mm a")
 
 /** The day of a dated album that starts and ends on one day, else null. */
-private fun oneDay(e: EventRow): java.time.LocalDate? {
+internal fun oneDay(e: EventRow): java.time.LocalDate? {
     if (e.kind != "DATED") return null
     fun d(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
     val s = e.start?.let(::d) ?: return null
     return s.takeIf { e.end == null || d(e.end) == s }
 }
 
-private fun title(e: EventRow, withTime: Boolean = false): String {
+internal fun title(e: EventRow, withTime: Boolean = false): String {
     if (withTime && e.start != null) {
         val day = oneDay(e)
         if (day != null) return DAY.format(day) + " · " + CLOCK.format(Instant.ofEpochMilli(e.start).atZone(ZoneId.systemDefault())).lowercase()

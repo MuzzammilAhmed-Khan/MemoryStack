@@ -10,14 +10,19 @@ object Events {
 
     suspend fun regroup(dao: PhotoDao, people: PeopleDao? = null, grouper: Grouper = Grouper()): Int {
         val names = people?.whoIsWhere().orEmpty().filter { !it.name.isNullOrBlank() }.groupBy { it.photoId }
-        val photos = withoutCopies(dao.usable().filterNot { isPaper(it) })
+        dao.dropEmptyAlbums()
+        val albums = dao.albums().associateBy { it.id }
+        // Photos in albums the user fixed stay there, even a photo of a paper they chose to keep.
+        val photos = withoutCopies(dao.usable().filter { (it.albumId?.let(albums::containsKey) == true) || !isPaper(it) })
         val byId = photos.associateBy { it.id }
         val signals = photos.map { it.signals() }
         val bySignal = signals.associateBy { it.id }
         val home = Grouper.home(signals)
-        val events = sharedByDay(grouper.group(signals))
+        val (kept, free) = photos.partition { (it.albumId?.let(albums::containsKey) == true) }
+        val freeIds = free.mapTo(HashSet()) { it.id }
+        val events = sharedByDay(grouper.group(signals.filter { it.id in freeIds })).map { it to null } + keptEvents(kept)
         dao.replaceEvents(
-            events.map { e ->
+            events.map { (e, albumId) ->
                 val members = e.photoIds.mapNotNull { byId[it] }
                 val cover = members.maxBy { it.faces * 10 + if (it.timeKind == TimeKind.EXACT.name) 1 else 0 }
                 val labels = HashMap<String, Float>()
@@ -34,10 +39,19 @@ object Events {
                     located = members.count { it.lat != null },
                     homeKm = Grouper.centre(e.photoIds.mapNotNull { bySignal[it] })?.let { c -> home?.let { Grouper.km(c, it) } },
                     who = who(e.photoIds.flatMap { names[it].orEmpty().map { w -> w.personId to w.name!! }.distinct() }),
+                    albumId = albumId,
+                    name = albumId?.let { albums[it]?.name },
                 ) to e.photoIds
             },
         )
         return events.size
+    }
+
+    /** One event per album fixed by hand, with its album id. */
+    fun keptEvents(kept: List<Photo>): List<Pair<Event, Long>> = kept.groupBy { it.albumId!! }.map { (album, ps) ->
+        val times = ps.mapNotNull { it.time }
+        val sorted = ps.sortedWith(compareBy({ it.time ?: Long.MAX_VALUE }, { it.name }))
+        Event(if (times.isEmpty()) EventKind.UNDATED else EventKind.DATED, sorted.map { it.id }, times.minOrNull(), times.maxOrNull()) to album
     }
 
     /** "Ammi, Abbu, Uzma +2": named people, in the most photos first. */
@@ -55,7 +69,8 @@ object Events {
     fun withoutCopies(photos: List<Photo>): List<Photo> {
         val keep = ArrayList<Photo>(photos.size)
         val seen = HashMap<String, Photo>()
-        for (p in photos.sortedWith(compareBy<Photo>({ copyRank(it.folder) }, { it.added }, { it.id }))) {
+        // A copy the user put in an album wins over the others.
+        for (p in photos.sortedWith(compareBy<Photo>({ if (it.albumId != null) 0 else 1 }, { copyRank(it.folder) }, { it.added }, { it.id }))) {
             val look = p.scene?.contentHashCode()
             if (look == null) { keep += p; continue }
             val byName = "n$look/" + baseName(p.name)
