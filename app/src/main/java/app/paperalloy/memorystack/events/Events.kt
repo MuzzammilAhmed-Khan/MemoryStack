@@ -8,7 +8,7 @@ import app.paperalloy.memorystack.data.PhotoDao
 /** Rebuilds all events from what has been read so far. Returns how many events there are. */
 object Events {
 
-    suspend fun regroup(dao: PhotoDao, people: PeopleDao? = null, grouper: Grouper = Grouper()): Int {
+    suspend fun regroup(dao: PhotoDao, people: PeopleDao? = null, places: Places? = null, grouper: Grouper = Grouper()): Int {
         val names = people?.whoIsWhere().orEmpty().filter { !it.name.isNullOrBlank() }.groupBy { it.photoId }
         dao.dropEmptyAlbums()
         val albums = dao.albums().associateBy { it.id }
@@ -18,6 +18,11 @@ object Events {
         val signals = photos.map { it.signals() }
         val bySignal = signals.associateBy { it.id }
         val home = Grouper.home(signals)
+        val homeCc = home?.let { places?.at(it.first, it.second)?.cc }
+        // Town of each located photo, once per rounded spot (photos of one outing share a few spots).
+        val spots = HashMap<Pair<Int, Int>, Places.Place?>()
+        fun townOf(p: Photo) = if (places == null || p.lat == null || p.lon == null) null
+            else spots.getOrPut((p.lat * 200).toInt() to (p.lon * 200).toInt()) { places.at(p.lat, p.lon) }
         val (kept, free) = photos.partition { (it.albumId?.let(albums::containsKey) == true) }
         val freeIds = free.mapTo(HashSet()) { it.id }
         val events = sharedByDay(grouper.group(signals.filter { it.id in freeIds })).map { it to null } + keptEvents(kept)
@@ -41,6 +46,7 @@ object Events {
                     who = who(e.photoIds.flatMap { names[it].orEmpty().map { w -> w.personId to w.name!! }.distinct() }),
                     albumId = albumId,
                     name = albumId?.let { albums[it]?.name },
+                    place = Places.label(members.mapNotNull(::townOf), homeCc),
                 ) to e.photoIds
             },
         )

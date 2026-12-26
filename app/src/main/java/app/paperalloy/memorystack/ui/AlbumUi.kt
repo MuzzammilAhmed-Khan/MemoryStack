@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import app.paperalloy.memorystack.MemoryStackApp
 import app.paperalloy.memorystack.data.EventRow
 import app.paperalloy.memorystack.events.Albums
+import app.paperalloy.memorystack.events.Places
+import androidx.compose.foundation.combinedClickable
 import app.paperalloy.memorystack.work.AnalyseWorker
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -60,7 +62,7 @@ import java.time.ZoneId
  * One album. Tap photos to pick them, then move them to another album (or a new one, which splits
  * this one) or take them out. Any change keeps the album as the user left it; [onKept] gets its album id.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, onKept: (Long) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -71,6 +73,15 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
     var renaming by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun timed(x: EventRow) = oneDay(x) in busyDays
+    var viewing by remember(e.id) { mutableStateOf<Int?>(null) }
+    val places by androidx.compose.runtime.produceState<Places?>(null) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Places.get(ctx) }.getOrNull() } }
+    // In the order shown: by day.
+    val ordered = remember(photos) { photos.sortedWith(compareBy({ it.time == null }, { it.time ?: 0L }, { it.name })) }
+    viewing?.let { at ->
+        val shots = remember(ordered, places) { ordered.map { p -> Shot(p.uri, caption(p.time, p.lat, p.lon, places)) } }
+        PhotoViewer(shots, at, onClose = { viewing = null })
+        return
+    }
 
     fun change(regroup: Boolean = true, block: suspend () -> Long) {
         scope.launch {
@@ -134,16 +145,16 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
                     }
                     Text(
                         (if (e.albumId != null) "✓ Kept as you left it: regrouping won't change it. " else "") +
-                            "Tap photos to move them to another album, to a new one, or out of this one.",
+                            "Tap a photo to see it. Press and hold to pick photos, then move them to another album, to a new one, or out of this one.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
                 }
             }
             // Several days: one section per day.
-            val days = photos.groupBy { p -> p.time?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() } }
+            val days = ordered.groupBy { p -> p.time?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() } }
             val dated = days.keys.filterNotNull().sorted()
-            val sections = if (dated.size > 1) dated.map { it to days.getValue(it) } + listOfNotNull(days[null]?.let { null to it }) else listOf(null to photos)
+            val sections = if (dated.size > 1) dated.map { it to days.getValue(it) } + listOfNotNull(days[null]?.let { null to it }) else listOf(null to ordered)
             sections.forEachIndexed { i, (day, list) ->
                 if (dated.size > 1) {
                     item(key = "day-$i", span = { GridItemSpan(maxLineSpan) }) {
@@ -162,7 +173,13 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
                 }
                 items(list, key = { it.id }) { p ->
                     val on = p.id in picked
-                    Box(Modifier.padding(2.dp).aspectRatio(1f).clickable { picked = if (on) picked - p.id else picked + p.id }, contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.padding(2.dp).aspectRatio(1f).combinedClickable(
+                            onClick = { if (picked.isNotEmpty()) picked = if (on) picked - p.id else picked + p.id else viewing = ordered.indexOfFirst { it.id == p.id } },
+                            onLongClick = { picked = if (on) picked - p.id else picked + p.id },
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         AsyncImage(
                             model = p.uri,
                             contentDescription = null,
@@ -243,3 +260,12 @@ fun EventScreen(e: EventRow, events: List<EventRow>, busyDays: Set<LocalDate>, o
 
 /** How many albums before and after this one the move list offers. */
 private const val NEAR = 8
+
+private val WHEN = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy · h:mm a")
+
+/** "Sat 12 Oct 2024 · 6:40 pm · Hyderabad": when and where a photo was taken, as far as known. */
+fun caption(time: Long?, lat: Double?, lon: Double?, places: Places?): String? {
+    val t = time?.let { WHEN.format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())).replace("AM", "am").replace("PM", "pm") }
+    val p = if (places != null && lat != null && lon != null) places.at(lat, lon)?.town else null
+    return listOfNotNull(t, p).joinToString(" · ").ifEmpty { null }
+}

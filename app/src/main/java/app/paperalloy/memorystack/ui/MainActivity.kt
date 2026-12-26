@@ -64,6 +64,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import app.paperalloy.memorystack.MemoryStackApp
 import app.paperalloy.memorystack.events.Albums
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import app.paperalloy.memorystack.data.Counts
 import app.paperalloy.memorystack.data.PersonCard
 import app.paperalloy.memorystack.data.EventRow
@@ -94,6 +102,8 @@ class MainActivity : ComponentActivity() {
                 val person = everyone.firstOrNull { it.id == openPerson }
                 // Kept out here so the list stays where it was after opening an event and coming back.
                 val homeList = rememberLazyListState()
+                val peopleGrid = rememberLazyGridState()
+                var tab by rememberSaveable { mutableStateOf(0) }
                 // A fixed album keeps its album id through regroups (the event id changes), so it stays open.
                 var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
                 val event = openAlbum?.let { a -> events.firstOrNull { it.albumId == a } } ?: events.firstOrNull { it.id == open }
@@ -107,7 +117,8 @@ class MainActivity : ComponentActivity() {
                     BackHandler { close() }
                     EventScreen(event, events, busyDays, onKept = { openAlbum = it }, onBack = close)
                 } else {
-                    HomeScreen(counts, events, people, busyDays, homeList, onOpen = { open = it }, onPerson = { openPerson = it })
+                    if (tab != 0) BackHandler { tab = 0 }
+                    HomeScreen(counts, events, people, everyone, busyDays, homeList, peopleGrid, tab, onTab = { tab = it }, onOpen = { open = it }, onPerson = { openPerson = it })
                 }
             }
         }
@@ -120,8 +131,12 @@ private fun HomeScreen(
     counts: Counts?,
     events: List<EventRow>,
     people: List<PersonCard>,
+    everyone: List<PersonCard>,
     busyDays: Set<java.time.LocalDate>,
     listState: LazyListState,
+    peopleGrid: LazyGridState,
+    tab: Int,
+    onTab: (Int) -> Unit,
     onOpen: (Long) -> Unit,
     onPerson: (Long) -> Unit,
 ) {
@@ -134,7 +149,20 @@ private fun HomeScreen(
     val dao = (ctx.applicationContext as MemoryStackApp).db.photos()
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
-    Scaffold(topBar = { TopAppBar(title = { Text("MemoryStack") }) }, snackbarHost = { SnackbarHost(snack) }) { pad ->
+    Scaffold(
+        topBar = { TopAppBar(title = { Text(if (tab == 0) "MemoryStack" else "People") }) },
+        snackbarHost = { SnackbarHost(snack) },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(tab == 0, onClick = { onTab(0) }, icon = { Icon(Icons.Filled.DateRange, null) }, label = { Text("Albums") })
+                NavigationBarItem(tab == 1, onClick = { onTab(1) }, icon = { Icon(Icons.Filled.Person, null) }, label = { Text("People") })
+            }
+        },
+    ) { pad ->
+        if (tab == 1) {
+            PeopleTab(everyone, peopleGrid, Modifier.padding(pad), onPerson)
+            return@Scaffold
+        }
         LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -159,7 +187,6 @@ private fun HomeScreen(
                     }
                 }
             }
-            if (people.isNotEmpty()) item { PeopleRow(people, onPerson) }
             if (events.isNotEmpty()) item {
                 Text(
                     "Swipe an album right to keep it as it is, left to merge it with the one below.",
@@ -192,6 +219,14 @@ private fun HomeScreen(
                         }
                     },
                 ) { EventCard(e, oneDay(e) in busyDays, onClick = { onOpen(e.id) }) }
+            }
+            item {
+                Text(
+                    "Place names: GeoNames (geonames.org), CC BY 4.0. Face recognition: AuraFace.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
             }
         }
     }
@@ -256,13 +291,15 @@ internal val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
 /** Where the event was, as far as the photos tell. */
 internal fun place(e: EventRow): String {
     if (e.located == 0) return "No location in these photos"
-    val km = e.homeKm ?: return "${e.located} of ${e.size} photos located · home not known yet"
+    val km = e.homeKm
     val where = when {
+        km == null -> null
         km < 2 -> "at home"
         km < 30 -> "${"%.0f".format(km)} km from home"
         else -> "%,.0f km from home".format(km)
     }
-    return "${e.located} of ${e.size} photos located · $where"
+    if (e.place.isNotEmpty()) return listOfNotNull(e.place, where).joinToString(" · ")
+    return "${e.located} of ${e.size} photos located · " + (where ?: "home not known yet")
 }
 
 private val CLOCK = DateTimeFormatter.ofPattern("h:mm a")

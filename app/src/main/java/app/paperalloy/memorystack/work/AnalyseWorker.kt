@@ -9,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.paperalloy.memorystack.MemoryStackApp
 import app.paperalloy.memorystack.events.Events
+import app.paperalloy.memorystack.events.Places
 import app.paperalloy.memorystack.faces.FacePrinter
 import app.paperalloy.memorystack.faces.People
 import app.paperalloy.memorystack.scan.Analyzer
@@ -50,7 +51,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 }
                 if (System.currentTimeMillis() - started > SLICE_MS) {
                     // Show the events found so far while the rest is read.
-                    Events.regroup(dao, people)
+                    Events.regroup(dao, people, Places.get(applicationContext))
                     return Result.retry()
                 }
             }
@@ -72,7 +73,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                     if (System.currentTimeMillis() - started > SLICE_MS) {
                         android.util.Log.i("MemoryStack", "faces ${fp.printedFaces} in ${fp.modelMs} ms")
                         People.update(people)
-                        Events.regroup(dao, people)
+                        Events.regroup(dao, people, Places.get(applicationContext))
                         return Result.retry()
                     }
                 }
@@ -85,7 +86,7 @@ class AnalyseWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             return Result.retry()
         }
         People.update(people)
-        Events.regroup(dao, people)
+        Events.regroup(dao, people, Places.get(applicationContext))
         return Result.success()
     }
 
@@ -112,7 +113,7 @@ class RegroupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         val db = (applicationContext as MemoryStackApp).db
         People.update(db.people())
-        Events.regroup(db.photos(), db.people())
+        Events.regroup(db.photos(), db.people(), Places.get(applicationContext))
         return Result.success()
     }
 }

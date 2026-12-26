@@ -113,6 +113,11 @@ fun SortScreen(bucket: PersonCard, names: List<String>, onDone: () -> Unit) {
     LaunchedEffect(bucket.id, names) { st = withContext(Dispatchers.IO) { SortState.load(dao, bucket.id, names) } }
     // Album cards list the names, so rebuild them once sorting is over.
     DisposableEffect(Unit) { onDispose { AnalyseWorker.regroupOnly(ctx) } }
+    var viewing by remember { mutableStateOf<List<Shot>?>(null) }
+    viewing?.let { shots ->
+        PhotoViewer(shots, 0, onClose = { viewing = null })
+        return
+    }
 
     fun moveOut(ids: List<Long>, to: Long?) = scope.launch(Dispatchers.IO) {
         val target = People.move(dao, ids, to)
@@ -148,7 +153,7 @@ fun SortScreen(bucket: PersonCard, names: List<String>, onDone: () -> Unit) {
                     val guess = s.model.guess(piece)
                     val sure = guess?.takeIf { s.model.sure(piece) != null }?.first
                     if (s.names.size <= 4) Edges(s.names, sure)
-                    PieceCard(s, piece, guess, onSwipe = { k ->
+                    PieceCard(s, piece, guess, onView = { shots -> viewing = shots }, onSwipe = { k ->
                         if (k < s.names.size) {
                             s.message = null
                             moveOut(piece.ids, s.targets[k])
@@ -210,7 +215,7 @@ private fun Edges(names: List<String>, likely: Int?) {
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.PieceCard(s: SortState, piece: Split.Piece, guess: Pair<Int, Float>?, onSwipe: (Int) -> Unit) {
+private fun androidx.compose.foundation.layout.BoxScope.PieceCard(s: SortState, piece: Split.Piece, guess: Pair<Int, Float>?, onView: (List<Shot>) -> Unit, onSwipe: (Int) -> Unit) {
     val far = with(LocalDensity.current) { 110.dp.toPx() }
     var drag by remember(piece) { mutableStateOf(Offset.Zero) }
     val faces = piece.faces.mapNotNull { s.rows[it.id] }.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }
@@ -253,6 +258,9 @@ private fun androidx.compose.foundation.layout.BoxScope.PieceCard(s: SortState, 
             else -> "Not sure who"
         }
         hint?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+        TextButton(onClick = {
+            onView(faces.map { g -> Shot(g.uri, g.time?.let { t -> Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(DAY) }, g.left, g.top, g.right, g.bottom) })
+        }) { Text("See the photo") }
         Spacer(Modifier.height(4.dp))
     }
 }

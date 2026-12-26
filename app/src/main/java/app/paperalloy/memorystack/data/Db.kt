@@ -113,6 +113,8 @@ data class EventRow(
     @ColumnInfo(defaultValue = "") val who: String = "",
     /** Set when the user fixed this album by hand: it then stays as they left it. */
     val albumId: Long? = null,
+    /** Towns its photos were taken in (GeoNames), or empty. */
+    @ColumnInfo(defaultValue = "") val place: String = "",
     /** The name the user gave it. */
     val name: String? = null,
 )
@@ -310,7 +312,7 @@ data class FaceArea(val id: Long, val personId: Long, val area: Float)
 
 data class WhoWhere(val photoId: Long, val personId: Long, val name: String?)
 
-@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class, Album::class], version = 7)
+@Database(entities = [Photo::class, EventRow::class, Face::class, Person::class, Album::class], version = 8)
 abstract class AppDb : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun people(): PeopleDao
@@ -371,7 +373,14 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
-        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7).build()
+        // Town names for albums.
+        private val V7_V8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE events ADD COLUMN place TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        fun open(ctx: Context): AppDb = Room.databaseBuilder(ctx, AppDb::class.java, "memorystack.db").addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7, V7_V8).build()
     }
 }
 

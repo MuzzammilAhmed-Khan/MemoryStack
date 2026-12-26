@@ -15,6 +15,8 @@ import androidx.compose.material3.TextButton
 import app.paperalloy.memorystack.faces.People
 import app.paperalloy.memorystack.faces.Split
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,7 +84,7 @@ fun PeopleRow(people: List<PersonCard>, onOpen: (Long) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -93,6 +95,12 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
     var picked by remember(person.id) { mutableStateOf(setOf<Long>()) }
     var moving by remember { mutableStateOf(false) }
     var splitting by remember { mutableStateOf(false) }
+    var viewing by remember(person.id) { mutableStateOf<Int?>(null) }
+    viewing?.let { at ->
+        val shots = remember(faces) { faces.map { Shot(it.uri, person.name, it.left, it.top, it.right, it.bottom) } }
+        PhotoViewer(shots, at, onClose = { viewing = null })
+        return
+    }
     var sortNames by remember(person.id) { mutableStateOf<List<String>?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -159,7 +167,7 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
                         OutlinedButton(onClick = { splitting = true }, modifier = Modifier.fillMaxWidth()) { Text("More than one person here? Sort them") }
                     }
                     Text(
-                        "Or tap faces, then Move to…, to move a few by hand.",
+                        "Tap a face to see the whole photo. Press and hold to pick faces, then Move to… to move them by hand.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
@@ -168,7 +176,10 @@ fun PersonScreen(person: PersonCard, onBack: () -> Unit) {
             items(faces, key = { it.id }) { f ->
                 val on = f.id in picked
                 Box(
-                    Modifier.padding(4.dp).clickable { picked = if (on) picked - f.id else picked + f.id },
+                    Modifier.padding(4.dp).combinedClickable(
+                        onClick = { if (picked.isNotEmpty()) picked = if (on) picked - f.id else picked + f.id else viewing = faces.indexOfFirst { it.id == f.id } },
+                        onLongClick = { picked = if (on) picked - f.id else picked + f.id },
+                    ),
                     contentAlignment = Alignment.Center,
                 ) {
                     FaceThumb(f.uri, f.left, f.top, f.right, f.bottom, 88.dp)
@@ -273,3 +284,50 @@ fun FaceThumb(uri: String?, left: Float?, top: Float?, right: Float?, bottom: Fl
     if (b != null) Image(b.asImageBitmap(), null, m, contentScale = ContentScale.Crop)
     else Box(m.background(MaterialTheme.colorScheme.surfaceVariant))
 }
+
+/**
+ * Everyone, as a grid: the ones without a name first (most photos first), then the named ones by
+ * name. The grid keeps its place, so after naming someone the next one is right there.
+ */
+@Composable
+fun PeopleTab(everyone: List<PersonCard>, grid: LazyGridState, modifier: Modifier, onOpen: (Long) -> Unit) {
+    var all by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val shown = everyone.filter { all || it.size >= PEOPLE_MIN }
+    val unnamed = shown.filter { it.name.isNullOrBlank() }.sortedByDescending { it.size }
+    val named = shown.filter { !it.name.isNullOrBlank() }.sortedBy { it.name!!.lowercase() }
+    val few = everyone.count { it.size in 1 until PEOPLE_MIN }
+    LazyVerticalGrid(GridCells.Adaptive(92.dp), modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(12.dp)) {
+        if (unnamed.isNotEmpty()) {
+            item(key = "h-unnamed", span = { GridItemSpan(maxLineSpan) }) { Heading("Not named yet · ${unnamed.size}") }
+            items(unnamed, key = { it.id }) { PersonTile(it, onOpen) }
+        }
+        if (named.isNotEmpty()) {
+            item(key = "h-named", span = { GridItemSpan(maxLineSpan) }) { Heading("Named · ${named.size}") }
+            items(named, key = { it.id }) { PersonTile(it, onOpen) }
+        }
+        if (few > 0) {
+            item(key = "more", span = { GridItemSpan(maxLineSpan) }) {
+                TextButton(onClick = { all = !all }) {
+                    Text(if (all) "Hide people seen in only 1 or 2 photos" else "Show $few more seen in only 1 or 2 photos")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Heading(text: String) {
+    Text(text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun PersonTile(p: PersonCard, onOpen: (Long) -> Unit) {
+    Column(Modifier.padding(4.dp).clickable { onOpen(p.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
+        FaceThumb(p.uri, p.left, p.top, p.right, p.bottom, 76.dp)
+        Text(p.name ?: "Name?", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${p.size} photos", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+    }
+}
+
+/** Someone seen in fewer photos than this is listed only on request. */
+private const val PEOPLE_MIN = 3
